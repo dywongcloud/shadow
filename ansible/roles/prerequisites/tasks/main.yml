@@ -204,6 +204,51 @@
   when: hive_node_version.stdout | default('') != 'v24.22.3'
   tags: [node24, prerequisites]
   block:
+    # Litebox keys every runtime archive by the node binary's canonical PATH, so this switch
+    # re-archives every deployment on the host. A hive-node that does not retire the superseded
+    # key keeps BOTH archives pinned (the cache doubles); one that does replaces them one by one.
+    # 2026-11-26: the chain head had 5 GiB free against a 331 GiB runtime cache and filled up.
+    - name: Refuse the switch on a litebox host that cannot absorb the runtime re-archive
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          pid=$(systemctl show -p MainPID --value hive-node.service 2>/dev/null || true)
+          data="{{ hive_data_dir }}"
+          cache=""
+          retiring=0
+          case "$pid" in
+            ''|0|*[!0-9]*) ;;
+            *)
+              live_data=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^HIVE_DATA=//p' | head -1)
+              live_cache=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^HIVE_LITEBOX_CACHE_DIR=//p' | head -1)
+              [ -n "$live_data" ] && data="$live_data"
+              [ -n "$live_cache" ] && cache="$live_cache"
+              retiring=$(strings -a "/proc/$pid/exe" 2>/dev/null \
+                | grep -cF 'litebox runtime reference retired superseded runtime keys' || true)
+              ;;
+          esac
+          [ -n "$cache" ] || cache="$data/litebox-cache"
+          runtimes="$cache/litebox-images-v1/runtimes"
+          if [ ! -d "$runtimes" ]; then
+            echo "no litebox runtime cache on this host: nothing to re-archive"
+            exit 0
+          fi
+          runtimes_kb=$(du -sk "$runtimes" | cut -f1)
+          avail_kb=$(df -k --output=avail "$runtimes" | tail -1 | tr -d ' ')
+          floor_kb=$((20 * 1024 * 1024))
+          need_kb=$floor_kb
+          if [ "${retiring:-0}" = 0 ]; then
+            need_kb=$((runtimes_kb + floor_kb))
+          fi
+          echo "runtimes_kb=$runtimes_kb avail_kb=$avail_kb need_kb=$need_kb retiring_binary=${retiring:-0}"
+          if [ "$avail_kb" -lt "$need_kb" ]; then
+            echo "REFUSED: free disk on this host, or roll a hive-node that retires superseded runtime keys, before switching node" >&2
+            exit 1
+          fi
+        executable: /bin/bash
+      register: hive_node24_litebox_headroom
+      changed_when: false
+
     - name: Download node 24.22.3 tarball with checksum
       ansible.builtin.get_url:
         url: "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz"

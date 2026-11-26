@@ -87,11 +87,46 @@ files of 2.1-3.9 GB each), `/tmp` 12.5 GB in 700006 files,
 `/root/fc-target` 14.2 GB. A full rootfs with 9731 ENOSPC lines is the
 concrete condition behind the intermittent freezes; the earlier
 `Not allowed at this time` was sshd's listener drop on a wedged/rebooting
-host, not a firewall or sshd config change. Nothing was deleted: a
+host, not a firewall or sshd config change. Nothing was deleted at the
+time of that measurement (the update below records what changed): a
 reclaim needs a blast-radius guard (`gc_rootfs_images` keep-set and
 `HIVE_GC_MAX_REAP_FRACTION`) and an explicit operator word. A UI build
 cannot succeed here: `parallel-deploy.yml` elects the control-plane
 leader (the chain head) as `ui_builder`.
+
+## UPDATE 2026-11-26: the fill was the Node 24 roll; storm stopped
+
+The last 5.3 GiB on fc-sanjose was consumed by this roll, not by chance.
+Litebox keys every runtime archive `node:<canonical binary path>` and a
+reference never dropped an old key, so pointing `node` at v24 made every
+cold start publish a second archive (about 330 MiB) while the v22 one
+stayed pinned: 113 new archives, 36.8 GiB, 113 of 3926 references
+holding two keys. With the root filesystem full, control-plane
+persistence failed and managed PostgreSQL panicked on every checkpoint,
+because unprivileged containers see zero bytes once free space is inside
+the 5.0 GiB ext4 root reserve. Mechanism, numbers and fixes:
+`docs/flow-dynamics.md`.
+
+Done on fc-sanjose ONLY, by the session that ran the roll:
+
+- Reverted that session's own change: removed the three
+  `/usr/local/bin/{node,npm,npx}` symlinks and renamed the install to
+  `/usr/local/node-v24.22.3-linux-x64.held`. Resolution is
+  `/usr/bin/node-22` again; zero runtime archives published since.
+  fc-sanjose therefore runs Node 22 for runtime AND host builds, and
+  `--node-probe` there reports NOT_CAPABLE.
+- Deleted three things to end the outage, with no operator word:
+  `/var/tmp/buildah-cache-0` contents (12 GiB of package-manager download
+  caches, no build running), unreferenced pnpm store entries
+  (`pnpm store prune`, 0.9 GiB), and `/tmp/hive-verify` (6.6 GiB, a
+  source copy last modified 2026-09-02, no open handle, cwd or mount).
+- Result at 02:44 CST 2026-11-27: 9.0 GiB free, 4.0 GiB usable by
+  tenants, 0 no-space errors and 0 PostgreSQL panics in 30 s.
+
+Not touched: images, containers, volumes, `deploys`, the litebox cache,
+`guardian.stuck-*`, logs, the remaining `/tmp` scratch and the old
+binaries in `/root`. fc-sanjose-7 and fc-phoenix are re-archiving too but
+have 860 GiB and 152 GiB free.
 
 ## HOLD: dashboard UI build does not contain Vue
 

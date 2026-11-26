@@ -372,6 +372,45 @@ struct LiteboxImageReference {
     runtimes: BTreeMap<String, RuntimeArchiveReference>,
 }
 
+/// Runtime keys are `<kind>:<canonical binary path>` and a node resolves exactly one binary per
+/// kind, so an entry of the same kind under ANOTHER path can never be hit again on this node.
+/// Left in the reference it pins its archive against GC forever, so a runtime path change (a
+/// Node upgrade) doubles the cache instead of replacing it. Pure, so the decision is witnessable.
+pub fn superseded_runtime_keys<V>(
+    runtimes: &BTreeMap<String, V>,
+    current_key: &str,
+) -> Vec<String> {
+    let Some((kind, _)) = current_key.split_once(':') else {
+        return Vec::new();
+    };
+    runtimes
+        .keys()
+        .filter(|key| {
+            key.as_str() != current_key
+                && key
+                    .split_once(':')
+                    .is_some_and(|(other, _)| other == kind)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Admission for writing a new archive: the filesystem must hold the archive AND keep the floor
+/// free afterwards. Conservation, stated as a predicate: nothing is admitted that cannot leave
+/// room for the next write. Saturating, so a hostile size cannot wrap into an admit.
+pub fn artifact_build_admissible(available_bytes: u64, need_bytes: u64, floor_bytes: u64) -> bool {
+    available_bytes >= need_bytes.saturating_add(floor_bytes)
+}
+
+/// Per-cold-start disk floor, the same knob the Firecracker lane uses (`HIVE_DISK_FLOOR_MIB`).
+fn artifact_disk_floor_bytes() -> u64 {
+    std::env::var("HIVE_DISK_FLOOR_MIB")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|mib| mib.saturating_mul(1024 * 1024))
+        .unwrap_or(3 * 1024 * 1024 * 1024)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DirectRuntime {
     Node,
@@ -1733,12 +1772,24 @@ impl LiteboxBackend {
             &runtime.archive_sha256,
         )
         .await?;
-        if existing.runtimes.get(runtime_key) == Some(&runtime) {
+        let superseded = superseded_runtime_keys(&existing.runtimes, runtime_key);
+        if existing.runtimes.get(runtime_key) == Some(&runtime) && superseded.is_empty() {
             *expected_binding = existing;
             return Ok(());
         }
         let prior_runtimes = existing.runtimes.clone();
         existing.runtimes.insert(runtime_key.to_string(), runtime);
+        for key in &superseded {
+            existing.runtimes.remove(key);
+        }
+        if !superseded.is_empty() {
+            tracing::info!(
+                image = %existing.image,
+                runtime_key = %runtime_key,
+                retired = superseded.len(),
+                "litebox runtime reference retired superseded runtime keys"
+            );
+        }
         validate_image_reference(&existing, &existing.image)?;
         let bytes = encoded_image_reference(&existing)?;
 
@@ -1885,7 +1936,7 @@ impl LiteboxBackend {
             RUNTIME_GUARD_JS,
         )
         .await?;
-        if let Some(cached) = reference.runtimes.get(runtime_key) {
+        if let Some(cached) = reference.runtimes.get(runtime_key).cloned() {
             if cached.source_sha256 == source_sha256 {
                 match verify_immutable_open(
                     &directories.runtimes,
@@ -1894,7 +1945,36 @@ impl LiteboxBackend {
                 )
                 .await
                 {
-                    Ok(file) => return Ok(file),
+                    Ok(file) => {
+                        // A hit under the current key is where a reference that still carries a
+                        // superseded key gets cleaned: without this, a node whose binary path
+                        // changed back never writes the reference again and the stale archive
+                        // stays pinned. Housekeeping only: a failure here never fails the launch.
+                        if !superseded_runtime_keys(&reference.runtimes, runtime_key).is_empty() {
+                            match self
+                                .write_runtime_reference_locked(
+                                    directories,
+                                    reference,
+                                    runtime_key,
+                                    cached.clone(),
+                                )
+                                .await
+                            {
+                                Ok(()) => {
+                                    if let Err(error) = self.gc_artifacts_locked(directories).await
+                                    {
+                                        tracing::warn!(error = %error, "litebox artifact GC refused or failed");
+                                    }
+                                }
+                                Err(error) => tracing::warn!(
+                                    runtime_key = %runtime_key,
+                                    error = %error,
+                                    "litebox superseded runtime key retirement failed; launch continues"
+                                ),
+                            }
+                        }
+                        return Ok(file);
+                    }
                     Err(error) => {
                         tracing::warn!(
                             runtime_key = %runtime_key,
@@ -1913,6 +1993,26 @@ impl LiteboxBackend {
             &reference.app_archive_sha256,
         )
         .await?;
+        // Refuse BEFORE writing: an archive that cannot fit above the floor would otherwise be
+        // written until ENOSPC, taking the control plane's own persistence down with it.
+        let mut need_bytes = app.metadata()?.len();
+        for path in deps.iter().map(PathBuf::as_path).chain(std::iter::once(bin)) {
+            need_bytes = need_bytes.saturating_add(
+                tokio::fs::metadata(path)
+                    .await
+                    .map(|metadata| metadata.len())
+                    .unwrap_or(0),
+            );
+        }
+        let available_bytes = crate::disk_available_bytes(&directories.runtimes.path);
+        let floor_bytes = artifact_disk_floor_bytes();
+        anyhow::ensure!(
+            artifact_build_admissible(available_bytes, need_bytes, floor_bytes),
+            "no capacity: host disk critically low ({} MiB available, runtime archive needs {} MiB above a {} MiB floor)",
+            available_bytes / (1024 * 1024),
+            need_bytes / (1024 * 1024),
+            floor_bytes / (1024 * 1024)
+        );
         let mut temp = self.allocate_temp_file(&directories.temporary, "runtime", ".tar")?;
         {
             let mut input = tokio::fs::File::from_std(app.try_clone()?);

@@ -66,6 +66,7 @@ mod hrana;
 mod hrana_proto;
 mod musql;
 mod musql_migrate;
+mod flow_probe;
 mod node_probe;
 mod vue_probe;
 mod sqlite_engine;
@@ -506,6 +507,11 @@ struct Args {
     /// by live execution of the real detection and classification code.
     #[arg(long = "vue-probe")]
     vue_probe: bool,
+    /// Operator diagnostic: execute the flow-control primitives (runtime-key
+    /// retirement, archive disk headroom, flush backoff, disk probe) with the
+    /// numbers measured on the fleet. Starts no node. Non-zero exit on failure.
+    #[arg(long = "flow-probe")]
+    flow_probe: bool,
     /// Operator diagnostic (same family as --node-probe): execute the real
     /// bounded-deadline and expiry primitives and refuse legacy indefinite
     /// rows. Binds no port and mutates no state.
@@ -619,6 +625,15 @@ const ADMIN_REQUEST_TIMEOUT_SECS_DEFAULT: u64 = 120;
 /// live deployment) and orphaned `Building…` placeholders, so build scratch never exhausts host
 /// disk (it pairs with the firecracker orphan-overlay GC).
 const BUILD_GC_INTERVAL: Duration = Duration::from_secs(600);
+/// Retry cadence of the contract-log flush loop: the configured interval while healthy, doubling
+/// per consecutive failure up to a 60 s ceiling, never below the configured interval. Pure.
+pub(crate) fn contract_flush_retry_secs(base_secs: u64, consecutive_failures: u32) -> u64 {
+    let base = base_secs.max(1);
+    let ceiling = base.max(60);
+    base.saturating_mul(1u64 << consecutive_failures.min(16))
+        .min(ceiling)
+}
+
 /// A build working dir untouched for this long is a dead build.
 const STALE_BUILD_DIR_AGE: Duration = Duration::from_secs(1800);
 
@@ -636,6 +651,13 @@ async fn async_main() -> anyhow::Result<()> {
         version = fluid_core::DEFAULT_NODE_VERSION,
         "boot: default Node.js LTS major selected for builds and deployments"
     );
+    if args.flow_probe {
+        if let Err(error) = crate::flow_probe::run().await {
+            eprintln!("FLOW_PROBE=FAIL {error:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.vue_probe {
         if let Err(error) = crate::vue_probe::run().await {
             eprintln!("VUE_PROBE=FAIL {error:#}");
@@ -1242,15 +1264,41 @@ async fn async_main() -> anyhow::Result<()> {
         let flush_cloud = cloud.clone();
         crate::bulkhead::spawn(async move {
             let secs = env_u64("HIVE_CONTRACT_FLUSH_SECS", 5).max(1);
+            let mut consecutive_failures: u32 = 0;
             loop {
-                tokio::time::sleep(Duration::from_secs(secs)).await;
+                // While flushes FAIL nothing is being made durable anyway, so the retry cadence
+                // backs off; a success restores the configured interval, so the healthy
+                // exposure bound is unchanged. A persistent fault (a full disk) used to log one
+                // error per failed segment every tick, feeding the very disk that was full.
+                let wait = contract_flush_retry_secs(secs, consecutive_failures);
+                tokio::time::sleep(Duration::from_secs(wait)).await;
                 match flush_cloud.contract_engine.flush().await {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        if consecutive_failures > 0 {
+                            tracing::info!(
+                                after_failures = consecutive_failures,
+                                "contract log segment flush recovered"
+                            );
+                        }
+                        consecutive_failures = 0;
+                    }
                     Err(failed) => {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        let mut by_contract: std::collections::BTreeMap<String, (usize, String)> =
+                            std::collections::BTreeMap::new();
                         for (contract, error) in failed {
+                            let entry = by_contract
+                                .entry(contract.to_string())
+                                .or_insert_with(|| (0, error.to_string()));
+                            entry.0 += 1;
+                        }
+                        for (contract, (segments, error)) in by_contract {
                             tracing::error!(
                                 %contract,
                                 %error,
+                                segments,
+                                consecutive_failures,
+                                retry_secs = contract_flush_retry_secs(secs, consecutive_failures),
                                 "contract log segment flush failed"
                             );
                         }

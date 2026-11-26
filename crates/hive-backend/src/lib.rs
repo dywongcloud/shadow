@@ -34,6 +34,32 @@ pub use runtime_artifact::{
 /// any number of log subscribers.
 pub type LogSink = mpsc::UnboundedSender<LogLine>;
 
+/// Bytes an UNPRIVILEGED writer can still use on the filesystem holding `path` (`f_bavail`), the
+/// one probe every backend's disk-headroom guard shares. The unprivileged figure is deliberate:
+/// tenant containers run without the root reserve, so they hit ENOSPC while root still has
+/// blocks. A failed probe reads 0 (fail closed) on Unix.
+pub fn disk_available_bytes(path: &std::path::Path) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let cpath = match std::ffi::CString::new(path.as_os_str().as_bytes()) {
+            Ok(c) => c,
+            Err(_) => return 0,
+        };
+        // SAFETY: zeroed statvfs is a valid initial value; it is only read on success.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(cpath.as_ptr(), &mut st) } == 0 {
+            return (st.f_bavail as u64).saturating_mul(st.f_frsize as u64);
+        }
+        0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        u64::MAX
+    }
+}
+
 /// Cumulative CPU time (user+system) of a SINGLE `pid` in nanoseconds, read straight from the OS
 /// (sysinfo's per-process CPU is unreliable on macOS).
 #[cfg(target_os = "macos")]

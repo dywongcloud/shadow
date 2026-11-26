@@ -538,25 +538,7 @@ impl FirecrackerBackend {
 
     /// Free bytes available on the filesystem backing `path` (statvfs). 0 on error.
     fn disk_free_bytes(path: &std::path::Path) -> u64 {
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let cpath = match std::ffi::CString::new(path.as_os_str().as_bytes()) {
-                Ok(c) => c,
-                Err(_) => return 0,
-            };
-            // SAFETY: zeroed statvfs is a valid initial value; we only read it on success.
-            let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-            if unsafe { libc::statvfs(cpath.as_ptr(), &mut st) } == 0 {
-                return (st.f_bavail as u64).saturating_mul(st.f_frsize as u64);
-            }
-            0
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            u64::MAX
-        }
+        crate::disk_available_bytes(path)
     }
 
     /// Disk-pressure guard for cold starts: reap orphaned overlays first, then refuse the provision

@@ -1,5 +1,42 @@
 # Changelog
 
+## 2026-11-26 - litebox runtime cache: one key per kind, headroom before write
+
+Rolling Node 24 filled the owner-chain head. Litebox keyed every runtime
+archive `node:<canonical binary path>` and a reference never dropped an old
+key, so the GC keep-set was everything ever published. Changing the
+resolved path made each cold start publish a second archive (about 330 MiB)
+while the first stayed pinned: on fc-sanjose 113 archives and 36.8 GiB onto
+a disk with 5.3 GiB free. Control-plane persistence then failed and managed
+PostgreSQL panicked on every checkpoint, because unprivileged containers see
+zero bytes once free space is inside the 5.0 GiB ext4 root reserve.
+
+Fixed at the shared primitives (LOCAL commit, not pushed, not rolled):
+
+- `superseded_runtime_keys` keeps ONE live key per runtime kind.
+  `write_runtime_reference_locked` retires the rest on publish, and a cache
+  HIT retires them too, so a node whose path changed back still sheds the
+  stale key and the existing GC (grace and fraction guards unchanged) reaps
+  the archive. A retirement failure never fails a launch.
+- `artifact_build_admissible` refuses a runtime archive BEFORE it is written
+  unless it fits above `HIVE_DISK_FLOOR_MIB` (`no capacity:` wording), using
+  `hive_backend::disk_available_bytes`, the unprivileged `f_bavail` probe
+  now shared with the Firecracker lane.
+- `contract_flush_retry_secs`: the contract-log flush loop backs off
+  5/10/20/40/60 s while failing and logs one line per contract with a
+  segment count. It logged 5097 lines in six minutes onto the full disk.
+- `ansible/roles/prerequisites`: the Node 24 step refuses a litebox host
+  that cannot absorb the re-archive, sized from the RUNNING binary.
+- `hive-cloud --flow-probe` executes those primitives on the measured
+  values. `docs/flow-dynamics.md` records the mechanism, the numbers and an
+  honest tagging of what the Navier-Stokes family does and does not say.
+
+Containment on fc-sanjose and the three deletions made there without an
+operator word are recorded in `docs/node-24-lts.md`. Three adversarial
+swarms launched for the wider request died on the account usage limit with
+zero results; nothing in this entry is swarm-verified and the AAA row stays
+OPEN.
+
 ## 2026-11-26 UTC - Attack Challenge Mode is bounded again; geniee.site fixed and rolled
 
 Live evidence: fleet-vantage `GET https://geniee.site/` returned 200 with
