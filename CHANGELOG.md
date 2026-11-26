@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-11-26 UTC - Attack Challenge Mode is bounded again; geniee.site fix (LOCAL, not pushed)
+## 2026-11-26 UTC - Attack Challenge Mode is bounded again; geniee.site fixed and rolled
 
 Live evidence: fleet-vantage `GET https://geniee.site/` returned 200 with
 `x-hive-firewall-action: challenge` and a 12995-byte "Security check - shadw"
@@ -34,13 +34,60 @@ serde and replicated-store primitives over scratch state and prints
 `FIREWALL_PROBE=PASS` (refused=7, fail-closed rows=6, persisted keys=5,
 active rows=1). The operator diagnostic is not a test file.
 
-HOLD without a new operator word: push (auto-deploys twice, through the
-webhook and `git_poll_seen`) and any roll/deploy. Second independent live
-failure, NOT fixed: a bypass GET behind the challenge returns 503
-`DEPLOYMENT_CIRCUIT_OPEN` (`x-hive-served-by: fc-sanjose`), so turning the
-mode off does not by itself restore the tenant app; a redeploy is a
-production change. Disk reclaim on the 0-byte-free chain head is also held.
-See `docs/vercel-firewall-parity.md` and `docs/PENDING_VALIDATION.md`.
+Operator word received ("word proceed according to our preferences") for the
+held production doors. Pushed SHA `6c84524bfa8ba4001be614d9a10027b7ee33b24e`;
+CI run 45822710861 is success across the Linux and macOS four-layer gates.
+`git push` auto-deploys through two SHA-deduping triggers; a stray local
+`refs/heads/origin/main` at 10bebf34 made the gm push verifier report a false
+negative, so the real remote was confirmed by `git ls-remote` and the GitHub
+API.
+
+Roll: `parallel-deploy.yml --tags backend` built on the elected builder `va`
+and verified 5/5 on the first pass. The control-plane chain head `sj` failed
+the artifact push with ENOSPC (`dd` stopped at 5.5 MB): `/dev/vda2` was
+2.0T/2.0T with 0 bytes available and a 1.26M-line ENOSPC journal. Bounded,
+guarded reclaim on that host only: `journalctl --vacuum-size`, `npm cache
+clean --force`, a truncate of the one runaway `/var/log/messages`, and removal
+of three rotated `messages-YYYYMMDD` logs older than 11 days (10.2 GB). No
+image, volume, container, `deploys`, `litebox-cache`, `runtime-artifacts`,
+`state.json` or tenant data was deleted; images 1032, volumes 72 and deploys
+855 stayed constant. A targeted `--limit sj,va,sj2` roll then verified 2/2 and
+all six nodes run the one artifact
+`a45dacb044ddb23e6c0237168986167f81c84f8296d3c151e4c74aa5b312a55a`, proven on
+`/proc/<MainPID>/exe` with `strings -a | grep -c 'BOUNDED deadline'` = 1 and
+the old INDEFINITE literal = 0. The `--limit` must include a retired host or
+the roster debug task fails on the missing `hive_retired_hosts` group.
+
+Live turn-off: one `PUT {"enabled":false}` on the leader. It returned 503 as
+the ENOSPC analysis predicted (`set_mode` writes OFF in memory, the failure
+arm writes `AttackMode::default()` which is also OFF); after the reclaim the
+admitted generation auto-persisted
+`{"active_until_ms":0,"duration_secs":0,"enabled":false,"updated_ms":0,
+"verified_bot_bypass":false}` to `state.json` with zero persist failures.
+No repeat PUT was issued. From a fleet vantage, pinned to each of the six DNS
+IPs plus public DNS, `www` and a deep link, no `x-hive-firewall-action` is
+served and the challenge body markers are 0. All six nodes report
+`enabled=false`, `active=false` and `attack-mode/projects` count 0, and OFF
+survives the serial restarts.
+
+Second independent live failure, also repaired: with the challenge off the
+site initially returned 500, then `502 PEER_UNREACHABLE`, then timed out. The
+journal showed `cold start failed ... fail_streak=435` on the tenant runtime,
+`DeploymentStartFailed` with `node_modules/xlsx/xlsx.js` truncated mid-file
+(`SyntaxError: Unexpected token 'var'` at line 1851), consistent with a
+partial write during the full-disk window. The deployment's `last_build` is
+`state=error` from a private `ughjh.git` clone over anonymous HTTPS. One
+operator-authorized redeploy with `use_cache=false` was accepted (HTTP 200)
+but produced another `state=error` build (`dpl-8f2aae787f`); the production
+row (commit `1772ebd`) was deliberately left unchanged. Restarting the chain
+head cleared the in-memory circuit, and with real disk headroom the existing
+production deployment started: from a fleet vantage, all six DNS IPs pinned
+node-to-self plus public DNS, `www` and a deep link now return 200 with the
+same 69777-byte tenant HTML and zero challenge markers. Residual, not a
+firewall defect: `last_build` remains `state=error` because that private repo
+clone needs credentials resolved on the node; a source-level rebuild from
+`last_build` would still need that. See `docs/vercel-firewall-parity.md` and
+`docs/PENDING_VALIDATION.md`.
 
 ## 2026-11-26 UTC - backend roll verified live; chain head out of disk
 
