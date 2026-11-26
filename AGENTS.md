@@ -118,6 +118,10 @@ address space; seccomp-bpf is only backstop): a node is Litebox only after `hive
 on that host with the exact staged runner AND `litebox_verified=true` on its `hosts.ini` line, never the
 flag alone, never macOS. `litebox-bind-shim.js` and guest `/etc` feed `runtime_source_sha256`: ANY change
 rebuilds every artifact.
+- **A litebox runtime key is `<kind>:<canonical bin path>`, ONE per kind per reference**
+(`superseded_runtime_keys`, retired on publish AND on a hit): a node binary PATH change re-archives every
+deployment (~330 MiB each), so check `runtimes/` against free disk first; an archive is refused before it
+is written under `HIVE_DISK_FLOOR_MIB` (`f_bavail`: tenants see 0 inside the ext4 root reserve).
 - A sandbox's live cell is on ONE node (`SandboxRecord::owner_node`); leader routes.
 
 ## Runtime discipline (the serving runtime never stalls)
