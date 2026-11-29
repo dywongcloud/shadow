@@ -1,5 +1,121 @@
 # Changelog
 
+## 2026-11-29 - fc-orlando: end-to-end repository build witnessed ("proceed")
+
+At the operator's word "proceed" following the handoff, the largest open
+acceptance gap was closed WITHOUT a push, fleet roll, binary swap or pin
+change. The surface is the dedicated e2e proof project
+orlando-fc-e2e-proof (team personal, functions.regions=["orlando"],
+upload:// source, 6 prior deployments), whose stored last_build.error was
+VERBATIM the reported error: "BUILD_ISOLATION_UNAVAILABLE: this build step
+is a repository-controlled command and requires an isolated build
+executor, but none is available on this node. No repository-controlled
+command was run on the host."
+
+A BOUNDED PREVIEW redeploy (POST /v1/projects/orlando-fc-e2e-proof/redeploy
+with {"target":"preview","use_cache":false}, operator JWT minted from the
+EXACT hive-node MainPID environ and consumed inside one python process,
+never printed) returned HTTP 200 build_id dpl-97823ccc27. Live build log:
+"[fc-orlando] Running build in orlando - orlando",
+"Compile-cache warmup skipped under isolated builds.",
+"[fc-orlando] Sealed runtime artifact ad6f13202a57 (firecracker; cwd
+/workspace)", "Preview deployment ready. Aliased to
+orlando-fc-e2e-proof-dpl-820.shadw.app (production stays on
+orlando-fc-e2e-proof.shadw.app)", "[OK] fc-orlando: deployment ready"
+(the live log uses a leading check glyph, rendered [OK] here to keep the diff
+ASCII-only).
+No BUILD_ISOLATION_UNAVAILABLE in any poll. Full 24-line log shows a REAL
+repository-controlled command executed: line 11 "Running \"command -v npm
+... npm install --no-audit --no-fund\"" with line 13 output "up to date in
+2s", plus "Build cache disabled - installing dependencies fresh." and
+"Repository build snapshot: 126d8119...". last_build.error is GONE (keys
+are now branch,deployment_id,finished_ms,id,repo_url,started_ms,state) and
+deployment_count moved 6 -> 7. Served from the node to itself over HTTPS:
+preview alias 200 and production alias 200 (HTTP 308 is the TLS redirect),
+so production was NOT displaced. Zero BUILD_ISOLATION_UNAVAILABLE and zero
+"build failed" journal lines since. NODE_PID 3017283 active,
+PROBE_PASS_THIS_BOOT=1, DEVHUB_ACTIVE=active. PROVEN ISOLATED LANE, not host:
+git.rs:3613 sets host_exec_backend only for backend_name() "mock"|"litebox",
+and live GET /v1/nodes reports fc-orlando backend=firecracker, so
+git.rs:3634 took the else branch -> build_executor::get() ->
+IsolatedBuild::begin(); had the OnceLock been unset, require_build_session()
+would have emitted the reported error and no command would have run. The
+exact chokepoint: git.rs:7014 emits the "Running \"npm install...\"" line
+we observed and git.rs:7026 passes require_build_session(&mut isolated)?
+to run_streamed for that same install command. ADVERSARIAL CORRECTION,
+accepted: the "[fc-orlando]" prefix on those 21 lines is NOT node-identity
+proof. An independent refuter (refuted=True) showed dpl-97823ccc27 is a
+leader-side coordinator record served via build_get's owner proxy
+(admin.rs:3060-3067), whose prefixed lines are emitted by
+mirror_remote_build from Target.node - a plain registry name string
+(git.rs:5703, 5734; schedule.rs:27); functions.regions=["orlando"] is a
+region PREFERENCE, not a fence (git.rs:2817, schedule.rs:411), and neither
+Build nor DeployRecord stores a node identity. The CORRECT node-local
+witness was then verified directly on fc-orlando: a separate local build
+record dpl-85b6da2a29 (state=ready, repository_build key present, 21
+UNPREFIXED lines matching the mirrored ones), the physical sealed artifact
+directory ad6f13202a577...c321 present on this host (mode 555 root:root,
+mtime 2026-11-29T03:31:11 local, inside the 08:30:51Z->08:31:54Z build
+window, containing server.js/package.json/package-lock.json and the
+.hive-* shims), and 9 host-local journal lines bound to the
+hive-build-step-68456958a7b84571bc924b83e1416ea6 container including
+"up to date in 2s". Those are host-local facts, not leader-side strings.
+INDEPENDENT LIVE CONTAINER
+PROOF (adversarial refuter lens 1, refuted=False): journal-bound podman
+container hive-build-step-68456958a7b84571bc924b83e1416ea6 with exit=0 ran
+that exact npm install command; 6 hive-build-step containers, 157 reviewed
+v8 images, 157 "hive-build-executor/v1" protocol labels, 157
+"build-executor-managed=true" labels; marker counts were 0 for cache
+restore, host lane, zero-command, no-executor and BUILD_ISOLATION_UNAVAILABLE.
+FINAL SWARM VERDICT (Workflow wf_d0fc74aa-bb0 / w01qapzj6, 4 agents done,
+0 errors, 0 skipped, 0 empty results, 213 tool uses, 1,830,857 subagent
+tokens, ~102 min): 3 independent refuters + synthesis. refutations=1,
+supports=2, claim_killed=false under the workflow's own rule that two or
+more refutations kill. The synthesis is explicit that the claim is
+UNVERIFIED, NOT CONFIRMED: lens 2 (node identity) validly refuted a CORE
+claim - that the parent's cited "[fc-orlando]" log and "[OK] fc-orlando:
+deployment ready" prove the fix ran end-to-end ON fc-orlando - because
+those strings are emitted by mirror_remote_build from a plain registry
+Target.node on a leader-side coordinator record served through build_get's
+owner proxy, region pinning is only a preference, and no Build or
+DeployRecord stores node identity. That refutation is NOT softened. The
+synthesis names the correct node-local witness, which was verified live
+on this host (local dpl-85b6da2a29, physical sealed artifact, 9 host-local
+journal lines bound to the step container, DEP_ROOT pointing at the
+artifact): it re-grounds the FACT that an isolated build ran here, but
+does NOT repair the refuted coordinator-log evidence chain. So the
+end-to-end claim survives the numeric threshold only as strongly
+witnessed node-locally, with the coordinator-log chain withdrawn. The
+synthesis also independently confirms the DevHub bind-mount mismatch is
+a future-boot RESIDUAL that cannot affect the running hive-node. Note
+one line I initially over-read: "Compile-cache warmup skipped under isolated
+builds." at git.rs:4122 is gated only by !build_failed && !is_container
+(is_container means a container runtime in the manifest), so it is NOT by
+itself proof of isolation; the npm install plus the backend check are.
+The sealed runtime artifact is firecracker, which is DEPLOYMENT isolation,
+distinct from the BuildExecutor's runsc/gVisor BUILD isolation.
+
+Residual #5 SETTLED BY MEASUREMENT, no code change: ansible/AGENTS.md:94-96
+records fc-orlando as "SELinux Enforcing" with runsc needing
+"--security-opt label=disable", which the tree never passes. The LIVE host
+now measures SELINUX_GETENFORCE=Disabled; the live podman wrapper is mode
+755 root:root with WRAPPER_security_opt_COUNT=0,
+WRAPPER_label_disable_COUNT=0 and WRAPPER_runsc_COUNT=1; and the mutating
+role A live probe passed at boot on this exact wrapper, followed by the
+end-to-end build above. The template discrepancy is therefore INERT on
+this host today. It is NOT fixed in the template: a future host that turns
+SELinux Enforcing again would need the flag, and ansible/AGENTS.md:94-96
+is now a stale environment description rather than a live rule. Held for
+the operator; no unverified template change was made.
+
+STILL HELD (fresh operator word, not covered by "proceed"): a two-binary
+roll to one reviewed base for hive-devhub.service, or a NEW reviewed base
+digest plus ansible/playbooks/nw-build-executor.yml (no digest was
+invented); fleet parity for phx/sj7; and region.rs
+keep_gained_capabilities stale Some(1), which needs a boot-generation
+marker and a mesh-wide witness rather than a single-node edit. NO push,
+NO fleet roll, NO inventory edit, NO host binary change, NO test files.
+
 ## 2026-11-29 - fc-orlando build isolation REPAIRED at the operator's word
 
 The held item from the entry below is now applied: the operator's word was
@@ -48,19 +164,30 @@ init_installed() (main.rs:948) -> Some(IsolatedBuild::begin()); with the
 OnceLock now populated, require_build_session() can no longer emit the
 reported error.
 
-Residuals, honestly held: (1) /opt/autheo-devhub/hive-cloud embeds dfca2a51
-as its own reviewed builder digest (byte context: immediately adjacent to
-"reviewed builder OCI archive" and "declaration differs from the reviewed
-builder/runsc facts") and the SAME hardcoded capability path
-(build_executor.rs:287), so DevHub's NEXT boot would fail its own probe.
-Measured nuance: DevHub has ZERO BuildExecutor probe lines across 294,529
-journal lines, its unit has no ExecStartPre verifier, and it started
-2026-10-14 (journal retention no longer covers that boot), so it may never
-run that probe at all. DevHub was deliberately NOT restarted; PID 788861 is
-unchanged, the unit is active, and no new err-level lines appeared. Its
-/api/* chain lives inside devhub-private's netns and was NOT witnessed
-healthy (guessed paths on its listen port 20187 answer 404); a two-binary
-roll to one reviewed base remains the operator's one-way door.
+Residuals, honestly held: (1) CORRECTED 2026-11-29 by an independent
+adversarial refuter. I had written that DevHub "shares the SAME hardcoded
+capability path" so its next boot would fail its own probe. That mechanism
+is WRONG: /etc/systemd/system/hive-devhub.service.d/30-build-executor-
+declaration.conf sets BindReadOnlyPaths=/etc/autheo-devhub/build-executor
+.json:/var/lib/hive/build-executor.json, and an OWN DevHub declaration
+exists (36 keys, builder_image_id dfca2a51, network_verify_sha256
+a14ec121...). MEASURED nuance: in the RUNNING process (PID 788861, mnt ns
+4026535047 vs host 4026531841) that bind is NOT active - mountinfo has 0
+matching entries and /proc/788861/root/var/lib/hive/build-executor.json
+reads the HOST declaration (3c7f08e2 / pin 47cd1ab9). DevHub has ZERO
+BuildExecutor probe lines across 294,529 journal lines and no ExecStartPre
+verifier, so the running service is unaffected. NEW CONSEQUENCE OF PIECE A,
+recorded not hidden: DevHub's own declaration still pins the OLD verifier
+sha a14ec121, while the live verifier at the shared path
+/usr/local/libexec/hive-build-executor/verify-firewall is now 47cd1ab9
+(PIN_MATCHES_LIVE=False). A FUTURE DevHub boot could therefore fail its own
+verifier check; this staleness was introduced by restoring the reviewed v8
+pair and was NOT present before. No DevHub file was edited and no digest
+was invented. DevHub was deliberately NOT restarted; PID 788861 unchanged,
+unit active, no new err-level lines. Its /api/* chain lives inside
+devhub-private's netns and was NOT witnessed healthy (guessed paths on
+:20187 answer 404). A two-binary roll to one reviewed base remains the
+operator's one-way door.
 (2) A real repository build on fc-orlando was not dispatched, so the build
 path is proven by the boot probe and the capability advertisement, not by an
 end-to-end build. (3) Fleet parity: phx and sj7 have no declaration; the other
