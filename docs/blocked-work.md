@@ -51,15 +51,26 @@ Stabilize the shoomoo cell - RUNTIME_TUNNEL_FAILED persists; further live poking
 
 ## lax3-daemon-restart
 
-**Blocked by:** external; needs physical access - see lax3-tunnel-reachability
+**CLEARED 2026-11-28 (was: blocked by external; needs physical access).**
 
-Cannot diagnose/restart fc-lax3 daemon with zero network channel to the machine.
+Falsified by a direct LAN channel: `ssh weave1@192.168.1.46` works with the
+operator-supplied password. The `gui/501/dev.shadw.fc-lax3` daemon was
+restarted with `launchctl kickstart -k` on its EXISTING label as part of the
+2026-11-28 release roll; witness: new PID 10548, post-swap `lstart`,
+running-exe sha256 `657d0bf6...`, `/healthz` 200, `/v1/mesh isolated:false`,
+74 deployments / 11 nodes / 3 databases after reconvergence. The old
+ngrok/mDNS paths remain dead, but the LAN path is sufficient. See
+`CHANGELOG.md` 2026-11-28.
 
 ## lax3-tunnel-reachability
 
-**Blocked by:** external; needs physical access to the machine
+**CLEARED 2026-11-28 (was: blocked by external; needs physical access).**
 
-Both previously-proven access paths to fc-lax3 (ngrok tunnel, local mDNS to Weaves-MacBook-Air.local) are dead; the machine needs someone physically present.
+The five `dev.shadw.node-c-tunnel-*` jobs still show last-exit 255, but the
+machine itself is reachable at 192.168.1.46 over SSH and its hive-cloud node
+serves the admin API on loopback. Physical presence is no longer required to
+diagnose or restart the daemon. The tunnel jobs' own health is a separate,
+still-open question; reachability is not.
 
 ## remediate-verify-agent-responds
 
@@ -69,9 +80,11 @@ Verify the shoomoo Telegram agent actually responds - cannot until the deep reco
 
 ## lax3-rejoin-witness
 
-**Blocked by:** external; needs physical access - see lax3-tunnel-reachability
+**CLEARED 2026-11-28 (was: blocked by external; needs physical access).**
 
-Cannot witness a mesh rejoin that has not happened - same physical-access gap.
+Witnessed live: after the controlled restart, `/v1/mesh` reports
+`isolated:false`, `/v1/nodes` reports 11 nodes, and deployments converged
+14 -> 74. That is the mesh rejoin this row required.
 
 ## pvm-switcher-real-guest-transition-crashes-host
 

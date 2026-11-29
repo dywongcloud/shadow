@@ -1,5 +1,76 @@
 # Changelog
 
+## 2026-11-28 - macOS LAN shadow nodes: release roll + Litebox rootfs
+
+Operator word given. Four reachable LAN nodes (192.168.1.89/shadw2,
+192.168.1.82/shadw1, 192.168.1.5/shadw4, 192.168.1.46/fc-lax3) were rolled
+to a release build of HEAD `c1e93bd0`, with a Litebox macOS rootfs staged on
+each. The fifth (192.168.1.81) answers ICMP/ARP but exposes no TCP listener
+and remains held for physical/network action.
+
+Artifact: `cargo build --release -p hive-cloud --features zkauth --locked`
+(through `scripts/macos-xcodefree.sh`), 125 MB arm64 Mach-O, sha256
+`657d0bf6cf62fedf6d596567853708f5931aae93f7fdc545dca0f9f3a3ed992f`; `--verify`
+PASS and four live probes (`FLOW_PROBE`, `FIREWALL_PROBE`, `VUE_PROBE`,
+`NODE_PROBE`) PASS. The debug build was NOT deployed: the 2026-09-25
+mesh-loss postmortem records a debug-only noq underflow SIGABRT on
+shadw1/shadw2.
+
+Roll: in-place `mv -f` at each existing plist `ProgramArguments[0]` (never
+cp-over-running), `.old` backup retained, `launchctl kickstart -k` on the
+EXISTING label with no plist/env edit. `scripts/shadwd.sh install` was NOT
+used: it writes node-a/node-b plists and `pkill -f`, which would rename the
+nodes and break the mesh. `.82` runs in the `system` domain, so its
+kickstart ran as root; the other three are `gui/501`.
+
+Witness per host: new PID with a post-swap `lstart`, `ps -o comm=` and
+`lsof ftxt` pointing at the swapped path, running-exe sha256 == the release
+sha, a startup log literal present in the RUNNING binary, `/healthz` 200,
+`/v1/firewall/state?project=geniee` 404 -> 200 (the shipped fix),
+`/v1/tasks/health` 200, `/v1/nodes` 200, `/deployments?local=true` 200,
+`/v1/databases?local=true` 200, `POST /v1/sandbox` 422 (route live, empty
+body refused), `db_host` records present, `shadw.cloud` resolving to six
+fleet IPs, `/v1/mesh` `isolated:false`. shadw1 was `isolated:true` with 0
+deployments before the roll and converged to `isolated:false` / 74
+deployments / 11 nodes afterwards; the 14-deployment reading seen during
+reconvergence was transient, not data loss.
+
+Litebox rootfs: built from `node:22-alpine` (podman export) through the
+sibling `litebox_packager` with the syscall rewriter, then `bin/sh` replaced
+with a real ELF copy of busybox because the deployed runner's `tar_ro` loader
+does not follow symlinks for the entry program. sha256
+`51cf182a3cb03fe7520bf5de2e95a25fbefe3fe6c7214efe49cda41efba212ce`, 160 MB,
+3579 entries. Staged at `$HIVE_DATA/litebox-macos-rootfs.tar` on all four
+hosts, sha-verified on each. Live witness on shadw4: `/bin/sh -c printf`
+-> `SH_OK_123` exit 0, `/bin/busybox` exit 0, `node -e` JIT -> `JITOK`, a
+Node HTTP server reached `LISTENING`. The stock (unrewritten) tar died with
+SIGSYS under this runner, which is why the rewritten one was built.
+
+Residuals (see `docs/PENDING_VALIDATION.md`):
+
+- Node under the deployed runner generation crashes intermittently with
+  SIGSEGV (exit 11). This is the upstream x18/X16 guest-resume corruption
+  documented in the sibling `docs/roadmap.md`, which states that even a
+  `-ffixed-x18` musl leaves a second, unresolved crash. An attempted
+  `-ffixed-x18` musl rebuild failed at its own zero-x18 gate
+  (`libfakeroot internal error: payload not recognized`). A newer signed
+  runner with `--hvf` is required; the rootfs alone cannot close this.
+- macOS Litebox capability is PROBED, never assumed. It is available on
+  shadw2/shadw4 (`HIVE_LITEBOX_MACOS_RUNNER_BIN` set, `sudo -n runner
+  --help` PASS). shadw1/fc-lax3 do not have the runner at the configured
+  path, so they correctly advertise nothing. `HIVE_LITEBOX_VERIFIED` was
+  NOT set on Darwin (it would select the Linux backend). No sudoers rule
+  was changed; enabling Litebox with this crashing runner would convert a
+  clean `NODE_RUNTIME_MISSING` fault into a 60 s `wait_tcp_ready` failure.
+- 192.168.1.81: ICMP/ARP alive (`82:7b:44:7d:e9:91`), SSH times out, zero
+  TCP listeners across 35 ports. World-scoped one-way door.
+- `docs/blocked-work.md` `lax3-daemon-restart` /
+  `lax3-tunnel-reachability` "needs physical access" holds are falsified
+  for the direct-LAN path: `ssh weave1@192.168.1.46` worked and the daemon
+  was restarted successfully.
+
+No push; local commits only. No test files.
+
 ## 2026-11-26 - litebox runtime cache: one key per kind, headroom before write
 
 Rolling Node 24 filled the owner-chain head. Litebox keyed every runtime
