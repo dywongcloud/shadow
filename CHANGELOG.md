@@ -10,7 +10,9 @@ sha256:dfca2a519dc8... (localhost/hive-build-executor:reviewed-pnpm-sub2),
 while the running /root/fc-target/release/hive-cloud and
 ansible/roles/hive_build_executor/vars/main.yml both pin the reviewed v8
 config digest sha256:3c7f08e2e6ac.... build_executor::installed() fails the
-unconditional check at build_executor.rs:686-698 with CapabilityMismatch,
+unconditional check at build_executor.rs:686-698 (line numbers at the pre-fix
+HEAD 3d5a3ef8; the same check is at :718-746 after this commit) with
+CapabilityMismatch,
 INSTALLED_EXECUTOR stays unset, build_isolation_protocol is advertised as
 None, and require_build_session() emits the reported error. The fail-closed
 gate worked: no repository-controlled command ran on the host.
@@ -25,6 +27,13 @@ embeds the dfca2a51 image id, and the declaration pins that script hash in
 network_verify_sha256, so a declaration-only edit still fails the boot probe.
 The drift is a coordinated declaration + verifier pair after an unrolled
 reviewed-base change (commit 7b7760d8, "CODE COMPLETE; ROLL NOT DONE").
+The completeness critic found concrete evidence of the half-finished roll on
+the shared host: /opt/autheo-devhub/hive-cloud embeds dfca2a519dc8 once and
+3c7f08e2e6ac zero times, while the active hive-node binary /proc/2699770/exe
+embeds 3c7f08e2e6ac once and dfca2a519dc8 zero times. Both hive-node.service
+and hive-devhub.service are active. One binary was rebuilt to the new reviewed
+base and the other was not. This is a two-binary roll, not a one-file edit.
+
 Backups from 2026-10-13-195050 hold a coherent 3c7f08e2 pair: both
 /var/lib/hive/build-executor.json.bak-20261013-195050 and
 /usr/local/libexec/hive-build-executor/verify-firewall.bak-20261013-195050
@@ -57,7 +66,10 @@ summary carries only the error class and operation, never paths or digests.
 
 Witnessed: cargo check -p hive-cloud --features zkauth --locked CHECK_EXIT=0;
 cargo test -p hive-cloud --features zkauth --locked 263 passed / 0 failed /
-5 ignored; cargo test --workspace --locked exit 0;
+5 ignored; cargo test --workspace --locked exit 0; Workflow wf_48508132-483
+finished units=4 probes=4/4 checkers=3/3 refutations=3 supports=0
+claim=KILLED agents=8 done=8 errors=0 skipped=0 empty=0 critic
+operator_gate_needed=true unsafe_fix_paths=24 missing_modalities=15;
 python3 -I scripts/check-contract-bindings.py --check RESULT PASS
 bindings=34 layers=4 gates=35; sh scripts/cli-acceptance.sh 35 passed / 0
 failed (CLI_ACCEPT_EXIT=0); git diff --check exit 0; zero non-ASCII added
