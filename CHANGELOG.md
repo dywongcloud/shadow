@@ -1,5 +1,70 @@
 # Changelog
 
+## 2026-11-28 - fc-orlando BUILD_ISOLATION_UNAVAILABLE: diagnosis and local failure-class fix
+
+A repository build on fc-orlando failed with BUILD_ISOLATION_UNAVAILABLE. Four
+independent read-only investigation lenses plus three adversarial refuters (one
+low-effort Workflow swarm) agreed on the root cause: the installed capability
+declaration /var/lib/hive/build-executor.json advertises builder_image_id
+sha256:dfca2a519dc8... (localhost/hive-build-executor:reviewed-pnpm-sub2),
+while the running /root/fc-target/release/hive-cloud and
+ansible/roles/hive_build_executor/vars/main.yml both pin the reviewed v8
+config digest sha256:3c7f08e2e6ac.... build_executor::installed() fails the
+unconditional check at build_executor.rs:686-698 with CapabilityMismatch,
+INSTALLED_EXECUTOR stays unset, build_isolation_protocol is advertised as
+None, and require_build_session() emits the reported error. The fail-closed
+gate worked: no repository-controlled command ran on the host.
+
+All three refuters REFUTED the naive "re-publish the declaration alone"
+fix, while independently confirming the root cause. A control node (va,
+43.166.206.175) runs the SAME binary sha256 a45dacb0... with a 3c7f08e2...
+declaration and logs "BuildExecutor live probe passed protocol=1", which
+isolates builder_image_id as the only failing field in that OR.
+verify-firewall (/usr/local/libexec/hive-build-executor/verify-firewall) also
+embeds the dfca2a51 image id, and the declaration pins that script hash in
+network_verify_sha256, so a declaration-only edit still fails the boot probe.
+The drift is a coordinated declaration + verifier pair after an unrolled
+reviewed-base change (commit 7b7760d8, "CODE COMPLETE; ROLL NOT DONE").
+Backups from 2026-10-13-195050 hold a coherent 3c7f08e2 pair: both
+/var/lib/hive/build-executor.json.bak-20261013-195050 and
+/usr/local/libexec/hive-build-executor/verify-firewall.bak-20261013-195050
+must be restored TOGETHER, then the boot probe re-run; restoring one
+alone leaves the other rejecting it. Adding the five optional archive
+pins is not part of this fix and makes the verifier reject the key set. Changing the
+Rust constants to dfca2a51 is not the fix: va and va3 correctly publish
+3c7f08e2 and pass the boot probe, and dfca2a51 has no reviewed archive,
+vars, commit or doc backing it.
+
+HELD, not applied: re-publishing the reviewed capability on fc-orlando and a
+controlled hive-node.service restart by MainPID. A production roll needs the
+operator's word first, and a restart at 2026-11-29T00:58:16Z changed
+hive-node MainPID 1779954 -> 2699770 with no action from this session, so
+another writer is active on that host. fc-orlando shares its host with
+hive-devhub.service; never pkill -x hive-cloud. phx and sj7 have no
+declaration at all and emit a different CapabilityUnavailable warning; only
+va3 publishes the reviewed declaration. scripts/audit-secret-keys.sh with
+ONLY=fc-orlando passed all four checks.
+
+Local fix shipped here (no host mutation, no push, no roll): the boot WARN
+now names the exact reviewed pin that drifted and the declared/reviewed
+values, in both the archive-pin branch and the unconditional branch; the docs
+that wrongly called the five optional archive pins mandatory are corrected,
+with an explicit note that adding a pin is not a fix for a builder_image_id
+mismatch; init_installed() records a bounded boot-probe summary that
+require_build_session() surfaces in the build log, pointing to the
+operator-only journal for detail. Build logs are tenant-visible, so the
+summary carries only the error class and operation, never paths or digests.
+
+Witnessed: cargo check -p hive-cloud --features zkauth --locked CHECK_EXIT=0;
+cargo test -p hive-cloud --features zkauth --locked 263 passed / 0 failed /
+5 ignored; cargo test --workspace --locked exit 0;
+python3 -I scripts/check-contract-bindings.py --check RESULT PASS
+bindings=34 layers=4 gates=35; sh scripts/cli-acceptance.sh 35 passed / 0
+failed (CLI_ACCEPT_EXIT=0); git diff --check exit 0; zero non-ASCII added
+lines. NOT witnessed: the fc-orlando repair itself, which needs the operator
+one-way door and a re-run of the boot probe ("BuildExecutor live probe
+passed") plus a real repository build.
+
 ## 2026-11-28 - macOS LAN shadow nodes: release roll + Litebox rootfs
 
 Operator word given. Four reachable LAN nodes (192.168.1.89/shadw2,

@@ -9204,8 +9204,15 @@ fn require_build_session<'a>(
     isolated: &'a mut Option<&mut IsolatedBuild>,
 ) -> anyhow::Result<&'a mut IsolatedBuild> {
     isolated.as_deref_mut().ok_or_else(|| {
+        let reason = crate::build_executor::boot_failure()
+            .map(|detail| {
+                format!(
+                    " Boot probe: {detail}; the hive-node journal carries the exact boot-probe detail."
+                )
+            })
+            .unwrap_or_default();
         anyhow::anyhow!(
-            "BUILD_ISOLATION_UNAVAILABLE: this build step is a repository-controlled command and requires an isolated build executor, but none is available on this node. No repository-controlled command was run on the host."
+            "BUILD_ISOLATION_UNAVAILABLE: this build step is a repository-controlled command and requires an isolated build executor, but none is available on this node. No repository-controlled command was run on the host.{reason}"
         )
     })
 }

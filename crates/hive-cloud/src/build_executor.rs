@@ -37,10 +37,12 @@
 //! stricter but only disable the reviewed privilege separation and were never a working contract
 //! against this image.
 //!
-//! Identity is pinned end-to-end: the installed declaration must carry the byte-reproducible
-//! reviewed archive facts (`REVIEWED_BUILDER_*`), the measured archive hash must match, and the
-//! Podman image id must equal the reviewed OCI config digest. Any mismatch leaves the capability
-//! blank.
+//! Identity is pinned end-to-end: the Podman image id must equal the reviewed OCI config digest,
+//! the runsc version/hash and the builder uid/gid must match, and any mismatch leaves the
+//! capability blank. The five reviewed-archive pins are OPTIONAL as an all-or-nothing set: an
+//! absent set is the canonical `ansible/roles/build_executor` shape and skips only the archive
+//! byte-check, while a present set must repeat `REVIEWED_BUILDER_*` exactly and hash correctly.
+//! Adding a pin is never a fix for a builder_image_id mismatch.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -94,10 +96,13 @@ const REQUIRED_RUNSC_RUNTIME_FLAGS: [&str; 7] = [
 ];
 
 /// Reviewed builder artifact facts (hive-build-executor v8, accepted after two independent
-/// clean-BuildKit-root builds produced byte-identical archives). The installed declaration must
-/// repeat these EXACTLY and the measured archive must hash to them; any drift leaves the capability
-/// blank, and there are no floating defaults: shipping a new builder means reviewing and updating
-/// these constants together with the archive. The archive is the COMPRESSION-NORMALIZED artifact,
+/// clean-BuildKit-root builds produced byte-identical archives). When the declaration carries
+/// the OPTIONAL all-or-nothing archive pin set, it must repeat these EXACTLY and the measured
+/// archive must hash to them; an absent set skips only that byte-check. The builder_image_id,
+/// runsc and uid/gid checks always bind. Any drift leaves the capability blank, and there are no
+/// floating defaults: shipping a new builder means reviewing and updating these constants, the
+/// ansible vars, the verifier and the declaration together. The archive is the
+/// COMPRESSION-NORMALIZED artifact,
 /// not BuildKit's raw export (BuildKit's layers are byte-reproducible but its gzip envelope is
 /// not): the recipe recompresses every layer with one canonical gzip (fixed level, mtime=0, no
 /// original name) and rebuilds the manifest/index deterministically. The image CONFIG digest
@@ -281,11 +286,25 @@ pub struct BuildExecutorConfig {
 
 const INSTALLED_CAPABILITY_PATH: &str = "/var/lib/hive/build-executor.json";
 static INSTALLED_EXECUTOR: std::sync::OnceLock<BuildExecutor> = std::sync::OnceLock::new();
+static BOOT_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// A bounded summary of why the boot-time live probe refused the installed capability, when it
+/// did. Build logs are tenant-visible, so this carries only the error class and operation: the
+/// field-specific drift detail belongs in the operator-only journal WARN in `main.rs`.
+pub fn boot_failure() -> Option<&'static str> {
+    BOOT_FAILURE.get().map(String::as_str)
+}
 
 /// Re-probe and publish the process-global executor. Failure is intentionally
 /// represented as no protocol; repository builds remain fail-closed.
 pub async fn init_installed() -> Result<u16> {
-    let executor = BuildExecutor::installed().await?;
+    let executor = match BuildExecutor::installed().await {
+        Ok(executor) => executor,
+        Err(error) => {
+            let _ = BOOT_FAILURE.set(format!("{:?} at {}", error.code, error.operation));
+            return Err(error);
+        }
+    };
     let protocol = executor.capability().protocol;
     INSTALLED_EXECUTOR.set(executor).map_err(|_| {
         BuildExecutorError::new(
@@ -649,15 +668,27 @@ impl BuildExecutor {
                         "builder archive pin is partial: builder_config_digest is required",
                     )
                 })?;
-            if archive_sha != REVIEWED_BUILDER_ARCHIVE_SHA256
-                || archive_bytes != REVIEWED_BUILDER_ARCHIVE_BYTES
-                || manifest_digest != REVIEWED_BUILDER_MANIFEST_DIGEST
-                || config_digest != REVIEWED_BUILDER_CONFIG_DIGEST
-            {
+            let mut drifted: Vec<&str> = Vec::new();
+            if archive_sha != REVIEWED_BUILDER_ARCHIVE_SHA256 {
+                drifted.push("builder_archive_sha256");
+            }
+            if archive_bytes != REVIEWED_BUILDER_ARCHIVE_BYTES {
+                drifted.push("builder_archive_bytes");
+            }
+            if manifest_digest != REVIEWED_BUILDER_MANIFEST_DIGEST {
+                drifted.push("builder_manifest_digest");
+            }
+            if config_digest != REVIEWED_BUILDER_CONFIG_DIGEST {
+                drifted.push("builder_config_digest");
+            }
+            if !drifted.is_empty() {
                 return Err(BuildExecutorError::new(
                     BuildExecutorErrorCode::CapabilityMismatch,
                     "load installed BuildExecutor",
-                    "declaration differs from the reviewed builder/runsc facts",
+                    format!(
+                        "declaration differs from the reviewed builder/runsc facts: archive pin(s) {}",
+                        drifted.join(", ")
+                    ),
                 ));
             }
             validate_trusted_regular_file(archive_path, "reviewed builder OCI archive")?;
@@ -683,17 +714,38 @@ impl BuildExecutor {
                 ));
             }
         }
+        let mut drifted: Vec<String> = Vec::new();
         if declaration.builder_image_id.trim_start_matches("sha256:")
             != REVIEWED_BUILDER_CONFIG_DIGEST.trim_start_matches("sha256:")
-            || declaration.runsc_version != REVIEWED_RUNSC_VERSION
-            || declaration.runsc_sha256 != REVIEWED_RUNSC_SHA256
-            || declaration.builder_uid != 65532
-            || declaration.builder_gid != 65532
         {
+            drifted.push(format!(
+                "builder_image_id declared {} but the running binary reviews {}",
+                declaration.builder_image_id, REVIEWED_BUILDER_CONFIG_DIGEST
+            ));
+        }
+        if declaration.runsc_version != REVIEWED_RUNSC_VERSION {
+            drifted.push(format!(
+                "runsc_version declared {} but the running binary reviews {}",
+                declaration.runsc_version, REVIEWED_RUNSC_VERSION
+            ));
+        }
+        if declaration.runsc_sha256 != REVIEWED_RUNSC_SHA256 {
+            drifted.push("runsc_sha256 differs from the reviewed value".to_string());
+        }
+        if declaration.builder_uid != 65532 || declaration.builder_gid != 65532 {
+            drifted.push(format!(
+                "builder_uid/builder_gid declared {}/{} but the running binary reviews 65532/65532",
+                declaration.builder_uid, declaration.builder_gid
+            ));
+        }
+        if !drifted.is_empty() {
             return Err(BuildExecutorError::new(
                 BuildExecutorErrorCode::CapabilityMismatch,
                 "load installed BuildExecutor",
-                "declaration differs from the reviewed builder/runsc facts",
+                format!(
+                    "declaration differs from the reviewed builder/runsc facts: {}. Re-publish the reviewed declaration AND its verifier together, or roll the binary that reviews this declared value: a declaration-only edit leaves the boot probe failing.",
+                    drifted.join("; ")
+                ),
             ));
         }
         validate_trusted_executable(&declaration.podman_path, "BuildExecutor Podman wrapper")?;
