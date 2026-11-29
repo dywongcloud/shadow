@@ -1,5 +1,74 @@
 # Changelog
 
+## 2026-11-29 - fc-orlando build isolation REPAIRED at the operator's word
+
+The held item from the entry below is now applied: the operator's word was
+given for exactly this repair (not a git push and not a fleet roll). Direction
+chosen: restore the coherent reviewed v8 pair, because the RUNNING
+hive-node.service binary embeds 3c7f08e2e6ac, repo HEAD and
+ansible/roles/hive_build_executor/vars/main.yml pin it, va/va3 publish it and
+pass, and the reviewed v8 OCI archive is present with an exact sha match.
+Rolling forward to dfca2a51 was refuted three ways: no reviewed archive/vars/
+commit backs that digest, and changing the Rust constants would break va/va3.
+
+Pre-roll gate: ONLY=fc-orlando scripts/audit-secret-keys.sh audited 1 host,
+skipped 0, all four checks pass, AUDIT_EXIT=0. Disk 33% used.
+
+PIECE A (reversible, no restart): PAIR_COHERENT=True for
+build-executor.json.bak-20261013-195050 and
+verify-firewall.bak-20261013-195050 (sha256 47cd1ab9...). Both live files
+backed up as .old-20261129T041752Z, staged with exact owner/mode/SELinux
+label, swapped atomically with mv -f. REAL verifier check-only
+VERIFIER_EXIT=0. Installed witness: DECL_IMAGE=sha256:3c7f08e2e6ac...,
+VERIFIER_PIN_MATCH=True, DECL_KEYS=36, DECL_MODE=600 VER_MODE=755,
+STAGED_AFTER=0, NODE_PID_AFTER=2699770, DEVHUB_PID_AFTER=788861,
+DEVHUB_ACTIVE_AFTER=active, NO_RESTART_PERFORMED=1.
+
+PIECE B (controlled restart by unit MainPID only; never pkill -x hive-cloud):
+systemctl restart hive-node.service RESTART_RC=0 -> new PID 3017283,
+PID_STABLE=1. /proc/3017283/exe is 150,660,144 bytes with REVIEWED_V8=1 and
+DRIFT_DFCA=0. The ExecStartPre verify-firewall is the same verifier measured
+above, so the unit's own gate passed. Journal for the new PID:
+PROBE_PASS_COUNT=1 PROBE_WARN_COUNT=0, exact line "BuildExecutor live probe
+passed protocol=1". DevHub PID 788861 unchanged and active; cells unchanged
+(bx,bx2,bx3,hive-db-83a984ab before and after); no new err-level entries (the
+two counted lines were journald's own "-- No entries --" text).
+
+PIECE C/D (live read-only witnesses): GET /v1/nodes from the node itself with
+an operator JWT minted from the EXACT hive-node MainPID environ (never pgrep:
+DevHub shares the host and holds a different secret) NODES_HTTP=200
+NODES_COUNT=11, fc-orlando build_isolation_protocol=1 region=orlando,
+fc-virginia and fc-virginia-3 also 1. Sanctioned running-binary proof
+strings -a /proc/3017283/exe: PROBE_LOG_TEXT_COUNT=1,
+REVIEWED_V8_DIGEST_COUNT=1. PROBE_PASS=1 ISOLATION_WARN=0,
+VERIFIER_SHA_MATCH=True, LIVE_VERIFIER_EXIT_CHECK=0, FW_ACTIVE=active,
+NODE_ACTIVE=active, DEVHUB_ACTIVE=active. Causal chain in code:
+git.rs:3641 build_executor::get() -> the boot-only OnceLock set by
+init_installed() (main.rs:948) -> Some(IsolatedBuild::begin()); with the
+OnceLock now populated, require_build_session() can no longer emit the
+reported error.
+
+Residuals, honestly held: (1) /opt/autheo-devhub/hive-cloud embeds dfca2a51
+as its own reviewed builder digest (byte context: immediately adjacent to
+"reviewed builder OCI archive" and "declaration differs from the reviewed
+builder/runsc facts") and the SAME hardcoded capability path
+(build_executor.rs:287), so DevHub's NEXT boot would fail its own probe.
+Measured nuance: DevHub has ZERO BuildExecutor probe lines across 294,529
+journal lines, its unit has no ExecStartPre verifier, and it started
+2026-10-14 (journal retention no longer covers that boot), so it may never
+run that probe at all. DevHub was deliberately NOT restarted; PID 788861 is
+unchanged, the unit is active, and no new err-level lines appeared. Its
+/api/* chain lives inside devhub-private's netns and was NOT witnessed
+healthy (guessed paths on its listen port 20187 answer 404); a two-binary
+roll to one reviewed base remains the operator's one-way door.
+(2) A real repository build on fc-orlando was not dispatched, so the build
+path is proven by the boot probe and the capability advertisement, not by an
+end-to-end build. (3) Fleet parity: phx and sj7 have no declaration; the other
+eight nodes advertise None. (4) region.rs keep_gained_capabilities stale
+Some(1) and the SELinux --security-opt label=disable residuals still hold;
+the role A live probe did pass on this host despite the latter. No push, no
+fleet roll, no Rust change on the host, no inventory edit, no test files.
+
 ## 2026-11-28 - fc-orlando BUILD_ISOLATION_UNAVAILABLE: diagnosis and local failure-class fix
 
 A repository build on fc-orlando failed with BUILD_ISOLATION_UNAVAILABLE. Four
@@ -44,15 +113,16 @@ Rust constants to dfca2a51 is not the fix: va and va3 correctly publish
 3c7f08e2 and pass the boot probe, and dfca2a51 has no reviewed archive,
 vars, commit or doc backing it.
 
-HELD, not applied: re-publishing the reviewed capability on fc-orlando and a
-controlled hive-node.service restart by MainPID. A production roll needs the
-operator's word first, and a restart at 2026-11-29T00:58:16Z changed
-hive-node MainPID 1779954 -> 2699770 with no action from this session, so
-another writer is active on that host. fc-orlando shares its host with
-hive-devhub.service; never pkill -x hive-cloud. phx and sj7 have no
-declaration at all and emit a different CapabilityUnavailable warning; only
-va3 publishes the reviewed declaration. scripts/audit-secret-keys.sh with
-ONLY=fc-orlando passed all four checks.
+HELD at the time of this entry, then APPLIED 2026-11-29 at the operator's
+word (see the entry above): re-publishing the reviewed capability on
+fc-orlando and a controlled hive-node.service restart by MainPID. A
+production roll needs the operator's word first, and a restart at
+2026-11-29T00:58:16Z changed hive-node MainPID 1779954 -> 2699770 with no
+action from this session, so another writer was active on that host.
+fc-orlando shares its host with hive-devhub.service; never pkill -x
+hive-cloud. phx and sj7 have no declaration at all and emit a different
+CapabilityUnavailable warning; only va3 publishes the reviewed declaration.
+scripts/audit-secret-keys.sh with ONLY=fc-orlando passed all four checks.
 
 Local fix shipped here (no host mutation, no push, no roll): the boot WARN
 now names the exact reviewed pin that drifted and the declared/reviewed
@@ -73,9 +143,11 @@ operator_gate_needed=true unsafe_fix_paths=24 missing_modalities=15;
 python3 -I scripts/check-contract-bindings.py --check RESULT PASS
 bindings=34 layers=4 gates=35; sh scripts/cli-acceptance.sh 35 passed / 0
 failed (CLI_ACCEPT_EXIT=0); git diff --check exit 0; zero non-ASCII added
-lines. NOT witnessed: the fc-orlando repair itself, which needs the operator
-one-way door and a re-run of the boot probe ("BuildExecutor live probe
-passed") plus a real repository build.
+lines. NOT witnessed at the time of this entry: the fc-orlando repair itself,
+which needed the operator one-way door and a re-run of the boot probe
+("BuildExecutor live probe passed") plus a real repository build. Both the
+door and the boot-probe witness were satisfied on 2026-11-29; the repository
+build remains open (see the entry above).
 
 ## 2026-11-28 - macOS LAN shadow nodes: release roll + Litebox rootfs
 
