@@ -1,5 +1,111 @@
 # Changelog
 
+## 2026-11-30 - couchflare.com: fix the PLATFORM, not just the transport
+
+Follow-up at the operator's word "the platform for couchflare isnt working".
+The previous entry's "200 = working" verdict was WRONG: it witnessed DNS,
+TLS, HTTP status and static assets, never the application's identity. The
+operator chose "Autheo DevHub, properly" as the target app.
+
+DIAGNOSIS (all read-only, from Orlando, va, va3 and the laptop):
+- DNS was NOT the fault. couchflare.com and www.couchflare.com resolved to
+  209.23.0.183 on the default resolver, 8.8.8.8, 1.1.1.1, 9.9.9.9 and
+  208.67.222.222, from both fleet vantages (5 repeats each) and from the
+  laptop via dscacheutil. A first Orlando read briefly showed cached Vercel
+  A answers, but TTL is 60 and every later read agreed.
+- TLS was NOT the fault: subject=CN=couchflare.com, HTTPS 200 on every
+  repeat, 14/14 then 18/18 static assets returned 200, /cloud/healthz 200,
+  /api/token POST -> {"ok":false,"reason":"no-session"} (expected without a
+  Clerk session), /cloud/v1/nodes -> 401 (same as the working shadw.cloud).
+- THE ACTUAL FAULT: couchflare.com served a BYTE-IDENTICAL copy of
+  dev.autheo.com (root html sha 29acf925f57786c9428e, 25490 bytes) - the
+  Autheo DevHub sign-in shell. Its /sign-in HTML declared
+  canonical=https://dev.autheo.com, 14 dev.autheo.com references, ZERO
+  couchflare.com, allowedRedirectOrigins starting with
+  "https://dev.autheo.com", and Clerk pk_test for
+  literate-polliwog-1566. `devhub-ui-private` has NEXT_PUBLIC_SITE_URL and
+  NEXT_PUBLIC_ALLOWED_ORIGINS bound to dev.autheo.com, and
+  HIVE_AUTHORIZED_PARTIES has no couchflare entry; `hive-devhub` has
+  HIVE_PLATFORM_DOMAIN=dev.autheo.com. The DevHub CloudState has 0 domain
+  rows, so its gateway :20187 serves 200 for Host dev.autheo.com and 404
+  DEPLOYMENT_NOT_FOUND for Host couchflare.com. In short: a 200 shell for an
+  app that had never been told this name exists.
+- The main platform is a different app (:3002, 158067 bytes, "shadw - Push
+  to Git. Get a live URL."), with hive-node HIVE_PLATFORM_DOMAIN=shadw.cloud
+  and HIVE_DASHBOARD_UPSTREAM=127.0.0.1:3002. All six shadw.cloud A IPs
+  answered identically (root 200, /cloud/healthz 200, /cloud/v1/nodes 401,
+  /api/token 200) so the TCP passthrough was not the problem.
+- NEXT_PUBLIC_* in the RUNNING release (opsauth3, cwd
+  /mnt/data/devhub/releases/405075e3...-opsauth3/ui) are BUILD-INLINED:
+  server JS contains the literal "https://dev.autheo.com" (2 occurrences,
+  zero NEXT_PUBLIC_* refs). A scratch instance of that same release with
+  couchflare env still emitted canonical=https://dev.autheo.com and 0
+  couchflare mentions - so a runtime env override cannot fix it.
+- A sibling release of the SAME source commit (405075e3...-opsauth/ui,
+  107/114 identical static chunk filenames) reads NEXT_PUBLIC_* at RUNTIME.
+  A scratch instance on :3021 with couchflare env emitted
+  canonical=https://couchflare.com, couchflare inside allowedRedirectOrigins
+  (16 couchflare mentions), /projects redirect staying on couchflare.com,
+  /cloud/healthz 200 and /api/token 405. Scratch processes were stopped by
+  the PID each wrote; no stray listener remained.
+
+FIX (additive, reversible, runtime-only, NO UI rebuild, NO roll, NO DNS write,
+NO CloudState mutation, NO persistent systemd override):
+- Added a SECOND UI instance on 127.0.0.1:3021 from the runtime-config
+  release, via a runtime-only unit /run/systemd/system/hive-couchflare-ui.service
+  (no [Install] section, `static`), running as the devhub user, with
+  NEXT_PUBLIC_SITE_URL=https://couchflare.com,
+  NEXT_PUBLIC_ALLOWED_ORIGINS including both couchflare hosts,
+  NEXT_PUBLIC_HIVE_PLATFORM_DOMAIN=couchflare.com, and a 0600 runtime env
+  file appending both couchflare origins to HIVE_AUTHORIZED_PARTIES.
+  A reboot removes all of it and restores the original :443 owner.
+- Repointed ONLY haproxy's couchflare backend :3001 -> :3021 and added
+  X-Forwarded-Host: couchflare.com. Validated as the haproxy user (RC=0,
+  0 alerts); SEAMLESS SIGUSR2 reload of the master (no restart, no dark
+  window). Pre-Stage-5 config bytes were reconstructed and hash-verified
+  against 0de2a2d95b7c... as the rollback artifact after a first attempt
+  wrote the backup to a wrong path (backup_ok=0) - repaired before finishing.
+  The Stage 5 script carried an automatic rollback on every failed gate,
+  including a :443-dark fallback that restarts the dedicated haproxy unit.
+
+WITNESSED from va, va3 and the laptop over the REAL DNS path (no --resolve):
+couchflare.com root 200 / 25431 bytes / 209.23.0.183 with
+subject=CN=couchflare.com; /sign-in 200 / 47456 bytes with
+canonical=https://couchflare.com, couchflare IN allowedRedirectOrigins,
+16 couchflare mentions and only 2 dev.autheo.com; /projects 307 ->
+https://couchflare.com/sign-in?redirect_url=...couchflare.com%2Fprojects;
+/cloud/healthz 200; 18/18 sign-in static assets 200 and 0 404s. dev.autheo.com
+UNCHANGED (200 / 25490 bytes, canonical=https://dev.autheo.com, MainPID
+1723954 unchanged). All SIX shadw.cloud A IPs still 200 with the real
+subject=CN=admin.shadw.cloud; other SNI www.shadw.cloud also the real cert;
+hive-node MainPID 903873 unchanged; 4 cells intact; Orlando in /v1/nodes
+healthy=True and /v1/mesh isolated=False (3/3 audible, direct, expected,
+visible-healthy on this pass; an earlier pass measured 4/4 - a peer-count
+fluctuation, not a lost Orlando). Zero persistent couchflare overrides in
+/etc/systemd/system.
+
+ACCEPTED RESIDUALS (not silently absorbed):
+- The dedicated instance runs the older `-opsauth` build of the same source
+  commit because it is the only release that reads NEXT_PUBLIC_* at runtime;
+  a proper fix would rebuild the current opsauth3 release with couchflare
+  env and is a UI roll needing a fresh operator word.
+- Clerk's instance is pk_test (a development instance) already used by
+  dev.autheo.com; its external Clerk Dashboard allow-list was NOT changed.
+  Clerk FAPI echoed Access-Control-Allow-Origin for couchflare.com,
+  dev.autheo.com and even a control origin on /v1/environment, and
+  /v1/environment returned 200 with no explicit origin allow-list field, so
+  no origin rejection was witnessed - but a real Clerk sign-in was NOT
+  exercised (no credentials requested or used).
+- The DevHub CloudState still has 0 couchflare domain rows and the gateway
+  :20187 still 404s this Host; the fix is at the haproxy/origin layer, not a
+  platform domain attachment. That attachment needs a named project with a
+  Ready production deployment and the _hive-verify TXT proof.
+- The cutover remains runtime-only and NOT reboot-persistent by design, per
+  the operator's "shadw.cloud and the orlando node are not lost" constraint.
+
+No push, no roll, no binary change, no DNS write, no state mutation, no
+inventory/vault/hosts.ini edit, no secrets/env values printed, no test files.
+
 ## 2026-11-30 - couchflare.com SERVED from fc-orlando at the operator's word
 
 The operator's word was "word procede make sure shadw.cloud and the orlando
