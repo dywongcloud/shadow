@@ -1,5 +1,116 @@
 # Changelog
 
+## 2026-11-30 - shadw.cloud multi-region failover: derivation + bounded live baselines (NOT witnessed)
+
+Task at the operator's request: make multi-region failover over the p2p mesh
+fully working and PROVE it by live execution. One bounded lower-effort
+adversarial workflow ran (wf_c9f24dfb-d27: 3 lenses + 3 refuters + synthesis).
+
+STATUS: NOT WITNESSED. The acceptance requires a WHOLE-region withdrawal and
+recovery (DNS answers move to a surviving region; owner chain resolves to the
+first PRESENT qualifying entry; leader-only jobs act with fresh view + voter
+quorum or HOLD; no wholesale adoption from a backup owner; no orphaned
+deployments; ONE canonical state; restore leaves no stale A/NS). No such
+drill exists in this tree: .gm/prd/region-failover-20261124.yml explicitly
+records 'region failover just works is NOT claimed', and
+.gm/prd/cp-fleet-partition-drill.yml records 'A fleet drill is a production
+one-way door requiring the operator word'. Per the request's own GUARDRAILS,
+no DNS write, roll, push or persistent /etc edit was performed: that gate needs
+the operator's word first. 'Already fixed' is therefore STATE_UNMAPPED.
+
+DERIVED FAILURE CLASS (adversarial swarm, three independent lenses agreeing;
+each derived from file:line, not from a fleet observation): a whole-region
+withdrawal is a PER-OBSERVER ROSTER + OWNERSHIP-TERM DIVERGENCE, not an edge
+routing defect. The 30 s last_seen_ms TTL in crates/hive-edge/src/region.rs
+drops dark peers from each observer's NodeRegistry::nodes(); BoundedRound keeps
+gossip rounds ENDING at HIVE_GOSSIP_ROUND_DEADLINE_MS, so gossip_round::stalled()
+and the DEMOTE_STALE_ROUNDS HOLD never fire on a clean partition; demote only
+flips a node-local healthy flag. Cluster::strict_chain_owner (cluster.rs:131-142)
+is a pure function of that observer-local view, so a partitioned chain head and
+a voter-majority backup can each see themselves as an OwnerSource::Chain
+authority. The x-hive-cp-epoch fence is checked only in the
+x-hive-admin-forwarded branch (main.rs:2178-2205), so locally-writing owners
+are unfenced. Store-sync WHOLESALE replace is allowed only from the chain HEAD,
+so a surviving backup is MERGE_STORES-only; db_replicate::fanout_all consumes
+no acks and has no backfill for dark peers. On the DNS plane, publishable()
+damps withdrawal for two unhealthy passes, reconcile_zone() holds
+last-known-good records for managed names with zero desired addresses, and
+desired_geo_delegation() returns no desired records below two proven
+nameservers, so a withdrawn region can remain in per-region A/AAAA and geo
+NS/glue. The three lenses name ONE shared primitive: the (owner, OwnerSource)
+authority decision - Cluster::control_plane_owner_with_source built on
+strict_chain_owner over NodeRegistry::nodes() - consumed by leader_forward_target,
+leadership::may_act, store_follower::resolve_target, db_replicate::fanout_all,
+dnsserver/Seer and vercel_dns::reconcile_zone. Fixing per-path holds or the
+round deadline cannot produce ONE canonical state; the fix needs a fleet-agreed
+voter-quorum-attested ownership TERM gating local writes, wholesale adoption
+and backfill, i.e. a code roll. No code change was made or pushed.
+
+ADVERSARIAL VERDICT (same workflow, independent refuters, NOT a rubber stamp):
+two refuters returned refuted=true and killed load-bearing claims in the
+paragraph above. SURVIVING: the 30 s TTL roster drop, demote flipping only a
+node-local healthy flag, strict_chain_owner ignoring healthy, BoundedRound
+rounds ending while a partition is clean, stalled() not firing, and the
+ABSENCE of any whole-region withdrawal/recovery witness, so "already fixed"
+stays STATE_UNMAPPED. REFUTED / MUST NOT BE ASSERTED: (1) "one fleet-agreed
+shared primitive" is false - registry.nodes() is called directly 58 times in
+25 hive-cloud files while control_plane_leader_with_source has 7 references;
+the roster plus SEVERAL independent resolvers is the real surface, and
+leadership::job_owner calls strict_chain_owner directly; (2) "every leader-only
+job HOLDS and the DNS reconciler writes nothing" is false - View::quorum_required
+is true only for a BACKUP owner (leadership.rs:221-224); the chain head is
+quorum-exempt, vercel_dns.rs:1903-1912 skips writes only on a node where
+!is_leader, and a single-node partition HOLDs on mesh_isolated instead; (3) a
+max-merged cp_epoch already exists but is not quorum-attested and does not gate
+local writes, store adoption or backfill, and spawn_promotion_reconcile_loop
+can wholesale-adopt on promotion from two byte-identical peers without
+may_adopt_wholesale_from; (4) the witness plan cited stale line numbers and
+misapplied Tally::admits. Line numbers in the paragraph above are therefore
+CANDIDATE locations, not verified citations. No fix at the shared primitive
+was made; deriving one from a refuted premise would be unverified.
+
+BOUNDED LIVE WITNESSES (read-only, from FLEET vantages, never the laptop;
+each row carries ts + sha256 prefix; bundle sha256
+60d28247ba8be6f17b33a7c16235536eca74b4fd59a0b760742898595bbbdecf):
+- 22:23:49Z va 43.166.206.175: HIVE_CP_OWNER_CHAIN=fc-sanjose,fc-phoenix,
+  fc-virginia-3,fc-virginia; HIVE_CP_VOTERS=fc-sanjose,fc-phoenix,fc-virginia-3;
+  /v1/nodes=11, /v1/mesh isolated=false (3/3 audible, direct, visible);
+  resolved_owner=fc-sanjose (first PRESENT chain entry with peer_id + public IP).
+- 22:24:18Z va: apex shadw.cloud = 6 A, apex NS stays ns1/ns2.vercel-dns.com;
+  deploy.shadw.app delegated NS = 5 (one per node, each with its own A);
+  deploy A from va = 43.166.206.175,43.172.25.45 (both virginia); all 5 NS
+  and 3 public resolvers (8.8.8.8, 1.1.1.1, 9.9.9.9) returned the same pair.
+- 22:25:04Z phx 93.188.162.67: deploy A = 170.106.158.151,93.188.162.67
+  (san-jose + phoenix); 22:25:08Z va3 43.172.25.45: deploy A =
+  43.166.206.175,43.172.25.45. So Seer's affinity-first answer keys on the
+  querying RESOLVER's region, not on which NS is asked.
+- 22:28:15Z/16Z/18Z va,phx,va3: /healthz and https://shadw.cloud/ and
+  https://www.shadw.cloud/ served FROM EACH NODE TO ITSELF = 200; state.json
+  sizes 21555508/22206355/21353762 with sha d4b23bce.../87dbf58c.../fd6fad07...;
+  projects=962 domains=55 teams=25 orgs=43 on all three; cells 3/2/3.
+- 22:29:41Z sj 170.106.158.151 (chain head, MainPID 3154848): live journal
+  shows a health HOLD ('peer transport failed but the peer is still gossiping
+  - keeping it HEALTHY') and a gossip-round straggler leash; the running binary
+  contains the leader-only gate log text (strings -a /proc/<MainPID>/exe |
+  grep -c 'leader-only job gate: voter set' = 1). The same log-text count = 1
+  was measured on va, phx and va3 with their own MainPIDs. These are complete
+  tracing literals in the RUNNING binary, never Rust format strings.
+- 22:34:35Z/57Z va,phx: convergence classified WITHOUT assuming byte equality.
+  projects key-set hash identical (3a0a8b0eabc566e9e05b); per-field aggregate
+  hashes identical for ALL 25 project fields EXCEPT updated_ms; domains, orgs,
+  gitops element-SET hashes identical (full hashes differ only by list order);
+  apikeys and project_tombstones/project_incarnation_tombstones full hashes
+  identical. Deployments/builds/databases/billing_ledger are node-local or
+  per-node shards and do differ (4/25/1 deployments, 200/86 builds, 33/34
+  databases). This is a BASELINE, not a post-withdrawal convergence witness.
+
+HELD (one report, cause stated): ROW region-withdrawal-recovery-fleet-drill -
+a whole-region isolation plus apex/deploy-zone DNS writes are production
+one-way doors and the request's GUARDRAILS gate them on the operator's word
+first; that word was not given in this turn. ROW cp-epoch-local-writer-fence,
+ROW store-sync-backfill-and-ack and ROW immutable-generation-fanout need a code
+roll, also operator-gated. No push, no roll, no DNS write, no /etc persistent
+edit, no restart/stop, no state mutation and no deploy were performed.
 ## 2026-11-30 - DevHub build lane: `begin isolated build` after the reviewed-base repair
 
 Reported build `dpl-f7be87fe61` (project `next-js-boilerplate3`,
