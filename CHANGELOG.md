@@ -1,5 +1,49 @@
 # Changelog
 
+## 2026-11-30 - DevHub build lane: `begin isolated build` after the reviewed-base repair
+
+Reported build `dpl-f7be87fe61` (project `next-js-boilerplate3`,
+vercel/vercel @ examples/nextjs) cloned successfully on `autheo-devhub-1`
+then failed with `BUILD_ISOLATION_UNAVAILABLE: begin isolated build`.
+
+MEASURED (read-only, hashes/statuses only, no secret values): the coordinator
+record at :18786 is state=error with error=None because this is a MIRRORED
+build; the peer's log is relayed with the `[autheo-devhub-1]` prefix. `get()`
+succeeded, so the executor IS installed on the peer; the failure is inside
+`BuildExecutor::begin`, whose tenant-visible anyhow context hides the inner
+`BuildExecutorError` code/operation/detail.
+
+ROOT CAUSE (shared primitive): fc-orlando runs THREE hive-cloud binaries with
+TWO different reviewed builder bases. `/root/fc-target/release/hive-cloud`
+(hive-node.service, sha a45dacb0...) contains the reviewed v8 image literal
+3c7f08e2...; `/opt/autheo-devhub/hive-cloud` (hive-devhub.service, sha
+194cc81c...) and the private-v3 binary (sha c4c13cde...) both contain the OLD
+literal dfca2a51.... `installed()` compares the declaration's
+`builder_image_id` to the binary's `REVIEWED_BUILDER_CONFIG_DIGEST`
+(build_executor.rs:718), so NO single declaration satisfies both binaries.
+The Nov 29 repair restored the coherent 3c7f08e2 declaration + verifier PAIR
+at the SHARED paths (/var/lib/hive/build-executor.json and
+/usr/local/libexec/hive-build-executor/verify-firewall, both mtime
+1795925872) and restarted ONLY hive-node.service (Nov 29 23:00:28).
+hive-devhub.service (started Oct 14 18:16:24) and devhub-private.service
+(started Oct 21 08:17:47) still hold their boot-time cached BuildExecutor
+config from the OLD pair (dfca2a51 image, verifier pin a14ec121...). The live
+verifier now hashes to 47cd1ab9..., so `begin()`'s re-check at
+build_executor.rs:1631 (`verifier_hash != policy.verify_sha256`) refuses with
+CapabilityMismatch "installed network verifier bytes differ from the
+capability". Every OTHER current-file gate passes: live verifier rc=0, nft
+live table present, policy label/digest/bridge/DNS/subnet all match, lifecycle
+lock is root-owned 0600 nlink=1, both builder images are present, 49G free.
+
+NOT FIXED - HELD, operator-gated. A plain restart makes it WORSE: on restart
+the DevHub binary re-probes with a declaration naming 3c7f08e2 and refuses it
+(or with the bind-mounted old declaration and refuses the swapped verifier),
+leaving build_isolation_protocol=None. Restoring coherence needs a roll of the
+two DevHub binaries onto ONE reviewed base, or a reviewed DevHub-specific
+declaration + verifier pair bound into its mount namespace; both are production
+changes needing the operator's word first. This is the same held item as
+"two-binary DevHub roll to one reviewed base". No push, no roll, no DNS write,
+no /etc edit, no restart was performed during this diagnosis.
 ## 2026-11-30 - couchflare.com: missing or invalid bearer token on create-project
 
 Operator report: "on couchflare.com when i try to make a project i get
