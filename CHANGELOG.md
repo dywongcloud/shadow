@@ -102,6 +102,24 @@ HELD at world-scoped one-way doors (fresh operator word first):
   example config), so a reboot restores the original :443 owner.
 - Any CloudState domain attachment, TXT publication, or project/tenant
   ownership decision.
+Also measured, to close a competing reading of the request ("isn't working
+for the autheo node" as an EGRESS failure rather than a name to be served):
+from the devhub-private.service netns (MainPID 1952010) via nsenter -n,
+curl https://couchflare.com/ returned ns_https_code=404 with ns_curl_rc=0,
+the same Vercel DEPLOYMENT_NOT_FOUND the host netns sees. Only ONE config
+file on the host mentions couchflare (the staged haproxy config). So this is
+NOT a DNS-resolution, firewall or egress problem: the autheo node reaches the
+name, and the name is simply hosted where no deployment exists.
+
+A THIRD correction to the staged config, beyond the two named above: if the
+operator chooses the DevHub UI backend 127.0.0.1:3001, the staged nginx
+template /etc/nginx/autheo-staged/devhub-proxy.conf.template does NOT forward
+the caller's Host unchanged - it sets `proxy_set_header Host dev.autheo.com`.
+The haproxy HTTP frontend has `option forwardfor` but no Host rewrite, so
+forwarding Host: couchflare.com straight to :3001 is unwitnessed against the
+UI's own Host-dependent routing. A Host rewrite (or a domain attachment on
+:20187) belongs in the approved config, not in a blind activation.
+
 No push. No test files. No secrets, environment values or API keys printed,
 stored or requested. Committed locally as dywongcloud only.
 
