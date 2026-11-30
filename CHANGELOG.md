@@ -1,5 +1,63 @@
 # Changelog
 
+## 2026-11-30 - couchflare.com: missing or invalid bearer token on create-project
+
+Operator report: "on couchflare.com when i try to make a project i get
+Error: missing or invalid bearer token". Root cause: two independent admin
+secrets on the same host, and a BUILD-BAKED rewrite that disagreed with the
+runtime mint. The `-opsauth` release serving couchflare.com from :3021 bakes
+its `afterFiles` `/cloud/:path*` and `/ops/:path*` rewrites to
+`http://127.0.0.1:8786/:path*` (main fleet admin, JWT secret 86ad7644),
+while `/api/token` mints at `HIVE_ADMIN=:18786` (DevHub admin, JWT secret
+bc27ddcb) with the UI's own internal token b9f39ab9. A token actually minted
+at :18786 therefore returns exactly `401 missing or invalid bearer token` on
+`/cloud`; a :8786-minted token returns 422 (past auth). Runtime HIVE_ADMIN
+does NOT change a baked rewrite - measured, not assumed. `mint_allowed` is a
+pure constant-time `x-hive-internal` compare, so the 403s in earlier probes
+were token mismatches, never body shape or rate limiting. The other three
+releases bake `/cloud` to :18786 but BUILD-INLINE NEXT_PUBLIC_SITE_URL as
+https://dev.autheo.com, so they cannot serve a couchflare origin; only
+`-opsauth` reads NEXT_PUBLIC_* at runtime (5 process.env reads, 4 inlined
+dev.autheo.com literals in each of the other three).
+
+FIX (host-local, reversible, runtime-only config repair; no push, no roll, no
+DNS write, no /etc edit, no state mutation, no binary change): replaced the
+exact literal `http://127.0.0.1:8786/:path*` with
+`http://127.0.0.1:18786/:path*` in the three `-opsauth` artifacts
+`.next/routes-manifest.json`, `.next/required-server-files.json` and
+`.next/required-server-files.js` (2 occurrences each, 0 left), after
+hash-verified backups to /root/couchflare-prep-20261130/*.pre-stage7.
+Restarted ONLY /run/systemd/system/hive-couchflare-ui.service. The fix keeps
+the DevHub backend the operator chose ("Autheo DevHub, properly") rather
+than repointing the mint to the main fleet admin, which would have made
+couchflare.com mutate shadw.cloud's CloudState.
+
+WITNESS (same turn, live): a real :18786-minted cookie on POST
+/cloud/v1/deploy/image -> 422 `missing field image` (past auth) from BOTH
+the public origin and directly to :3021; POST /cloud/v1/deploy/zip -> 400
+not-a-zip. Controls: no cookie -> 401 missing or invalid bearer token; a
+:8786-signed cookie -> 401 (proves the rewrite now lands on the DevHub
+admin). Headful Chromium with a REAL signed-in Clerk session: /api/token 200,
+the create-project page at /new renders fully with its Deploy control, 50
+network responses and 0 unauthorized; two earlier 401 /cloud/v1/identity/sync
+entries are a pre-mint race that precedes the successful /api/token, and every
+/cloud/* call after the mint is 200. Fleet vantage (va, never the laptop):
+couchflare.com and www.couchflare.com -> 209.23.0.183, / 200 25431 bytes,
+/sign-in 200 with canonical=https://couchflare.com, /cloud/healthz 200, real
+LE cert CN=couchflare.com (Nov 18 2026 - Feb 16 2027); all SIX shadw.cloud A
+IPs 200 with CN=admin.shadw.cloud; dev.autheo.com 200 25490 unchanged.
+Orlando unchanged: hive-node MainPID 903873, hive-devhub 788861,
+devhub-ui-private 1723954, 4 cells intact, 0 persistent overrides in
+/etc/systemd/system, haproxy config sha 57182dca... untouched.
+
+RESIDUAL (accepted, not claimed done): the fix is runtime-only and NOT
+reboot-persistent by design; the release dir is a build artifact, so a future
+UI roll over -opsauth restores :8786. A durable fix is a UI rebuild with
+HIVE_ADMIN=:18786 at BUILD time (a roll needing a fresh operator word) or a
+single-source release that reads NEXT_PUBLIC_* at runtime AND bakes :18786.
+The DevHub CloudState still has 0 couchflare rows and :20187 still 404s this
+Host: this is an origin-layer fix, not a platform domain attachment. No test
+files were written.
 ## 2026-11-30 - couchflare.com: fix the PLATFORM, not just the transport
 
 Follow-up at the operator's word "the platform for couchflare isnt working".
