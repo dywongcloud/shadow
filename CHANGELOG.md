@@ -1,5 +1,109 @@
 # Changelog
 
+## 2026-11-30 - couchflare.com SERVED from fc-orlando at the operator's word
+
+The operator's word was "word procede make sure shadw.cloud and the orlando
+node are not lost". That constraint changed the architecture: shadw.cloud's
+A set is SIX IPs and includes 209.23.0.183, so Orlando's :443 is a live
+platform edge, not a spare. The swarm's recommended plan (a PERSISTENT
+HIVE_HTTPS_LISTEN drop-in in /etc plus a NON-enabled haproxy) would have left
+:443 dark after any reboot, and its staged config's default_backend pointed at
+127.0.0.1:8443, which is serve_tls with a self-signed rcgen cert - activating
+it unchanged would have handed EVERY non-couchflare SNI that self-signed cert.
+
+EXECUTED, in this order, with no push, no roll, no binary change, no code
+change and no test files:
+
+1. GATE 0 baselines: hive-node MainPID 3017283 owned 0.0.0.0:443 with
+   acme::server_config() (SniResolver), plus 0.0.0.0:80 and 127.0.0.1:8443;
+   hive-devhub MainPID 788861, devhub-ui-private MainPID 1723954 on :3001;
+   haproxy inactive+disabled, nginx masked; cert_dir empty; staged config sha
+   54e5015f...; Vercel read-only GET showed both zones with 3 CAA + 2 ALIAS
+   ("" and "*") -> cname.vercel-dns-016.com. and NS at ns1/ns2.vercel-dns.com.
+   Fleet vantage from va: all six shadw.cloud IPs answered 200 with
+   subject=CN=admin.shadw.cloud.
+2. RULED OUT a zero-restart path: SO_REUSEADDR/SO_REUSEPORT/IP_FREEBIND bind
+   probes on :443 all returned ERRNO 98 against the wildcard listener; the
+   host has NO global IPv6 (only ::1) and NO default IPv6 route; the SNI
+   resolver's map has no admin install route (only GET /v1/tls/bundle-mesh);
+   SHUTDOWN_HTTPS_HANDLE drains only during process shutdown (main.rs:1375).
+3. SCRATCH PROOF on non-production ports 19443/19444: SNI couchflare.com ->
+   TLS termination with the real LE cert -> DevHub UI :3001 returned 200 with
+   25,490 bytes; a non-matching SNI was parked. Validated as the haproxy user
+   from /tmp, RC=0, 0 alerts; haproxy stopped by the PID it wrote, with no
+   stray process, scratch listener or /tmp leftover afterwards.
+4. STAGE 1 (inert): composed /etc/haproxy/certs/couchflare.pem from the
+   EXISTING /root/.acme.sh/couchflare.com_ecc pair, 0640 root:haproxy,
+   pem_key_matches_cert=1, checkend 0 RC=0. Wrote a NEW corrected live config
+   /etc/haproxy/haproxy-couchflare-live.cfg: default_backend -> 127.0.0.1:9444
+   (the relocated ACME SNI listener, NOT the self-signed 8443), devhub backend
+   -> 127.0.0.1:3001 (the UI measured 200; the staged 20187 answers
+   DEPLOYMENT_NOT_FOUND for EVERY Host), no send-proxy. The staged config was
+   left BYTE-IDENTICAL as the rollback reference. All systemd overrides were
+   written ONLY to /run/systemd/system (hive-node.service.d/90-couchflare.conf
+   and haproxy-couchflare.service), with NO [Install] section: a reboot removes
+   them and restores the original 0.0.0.0:443 owner. daemon-reload RC=0,
+   systemd-analyze verify RC=0, merged HIVE_HTTPS_LISTEN present. Postconditions
+   proved nothing running changed (same MainPIDs, haproxy inactive, shadw 200
+   with CN=admin.shadw.cloud).
+5. STAGE 2 (production change): restarted ONLY hive-node.service by unit
+   MainPID (NEVER pkill -x hive-cloud, DevHub shares the host), waited a
+   bounded 26 s for 127.0.0.1:9444 to listen AND 0.0.0.0:443 to be released,
+   then started the dedicated non-enabled haproxy-couchflare.service. The
+   script carried an AUTOMATIC ROLLBACK (stop haproxy, delete the runtime
+   drop-in, daemon-reload, restart hive-node, re-verify 0.0.0.0:443 and the
+   real shadw.cloud cert) on any failed gate, plus a wall-clock deadline and
+   a container-identity guard. WITNESSED: shadw_code=200 with the real
+   CN=admin.shadw.cloud, www.shadw.cloud also the real cert (no rcgen leak),
+   couchflare 200 25,490 bytes with CN=couchflare.com, cells 4 -> 4 with
+   cells_lost=0, DevHub and DevHub UI still active, admin /healthz 200,
+   :80 still owned by hive-cloud, 0 persistent overrides.
+6. STAGE 3 (DNS cutover LAST): creates-before-deletes on the couchflare.com
+   zone ONLY. Staged a FRESH byte-exact rollback JSON
+   /root/couchflare-rollback-precutover-1796011575488.json BEFORE the first
+   write. Created A "" and A "*" -> 209.23.0.183, verified BOTH A records and
+   all 3 CAA in a read-back, and only then deleted the two ALIAS records.
+   Kept NS at ns1/ns2.vercel-dns.com for acme.sh dns_vercel renewal, never
+   wrote an apex NS, and did NOT touch couchflare.app or shadw.cloud. Final
+   zone: 2 A + 3 CAA, RESULT=PASS.
+7. FINAL FLEET WITNESS from va (43.166.206.175) and va3 (43.172.25.45),
+   never the laptop: on va, public couchflare.com and www.couchflare.com both
+   resolved to 209.23.0.183 and returned 200 / 25,490 bytes / CN=couchflare.com
+   over the REAL DNS path (no --resolve); all SIX shadw.cloud A IPs still
+   answered 200 with subject=CN=admin.shadw.cloud; /v1/nodes showed 12 nodes
+   with fc-orlando present, peer 89ab4a8581e762, public_ip 209.23.0.183,
+   healthy=True; /v1/mesh reported isolated=false with 4/4 audible,
+   direct_reachable, expected and visible_healthy peers. From va3 the apex A
+   was briefly a cached Vercel answer while www had already propagated; a
+   bounded 2-poll wait (20 s) witnessed it flip to 209.23.0.183 with
+   apex_https=200 25490 209.23.0.183, RESULT=PROPAGATED. Both fleet vantages
+   now agree; NS remained ns1/ns2.vercel-dns.com throughout.
+
+TWO residuals that must be ACCEPTED, not silently absorbed:
+- TCP-mode passthrough rewrites the fleet edge's client IP to 127.0.0.1 for
+  EVERY non-couchflare SNI on Orlando. hive-cloud has NO PROXY-protocol
+  decoder, so send-proxy is not an option and per-client-IP rate limiting /
+  geo on this one node regresses. Rejected as a code roll.
+- The change is RUNTIME-ONLY by design, so a reboot restores the original
+  0.0.0.0:443 owner and couchflare.com would stop being served until the
+  cutover is re-applied. That is the price of the operator's "shadw.cloud and
+  the orlando node are not lost" constraint; making it persistent would put
+  haproxy on the boot path and is a separate operator decision.
+
+HONEST INCIDENT: Stage 2b's preflight found hive-node had ALREADY restarted
+on its own between Stage 1 and Stage 2b (MainPID 3017283 -> 898986), had
+picked up the staged runtime drop-in, and was on 127.0.0.1:9444 with no
+haproxy running, so Orlando's :443 was DARK for that interval
+(shadw_baseline_code=000). The other five shadw.cloud IPs kept the platform
+domain available throughout. Stage 2b's single rehearsed sequence healed it.
+Cause: staging a listener-relocation drop-in with daemon-reload BEFORE the
+replacement listener is running is unsafe if hive-node restarts for any
+reason in between. The drop-in and the haproxy start must be one transaction.
+
+No push, no roll, no binary replacement, no inventory/vault/hosts.ini edit,
+no secrets, environment values or API keys printed, stored or requested.
+Committed locally as dywongcloud only.
+
 ## 2026-11-29 - couchflare.com on fc-orlando: diagnosis and HELD cutover
 
 Request: "couchflare.com isnt working for the autheo node ... get it working on
