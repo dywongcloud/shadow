@@ -5,6 +5,11 @@
 Task at the operator's request: make multi-region failover over the p2p mesh
 fully working and PROVE it by live execution. One bounded lower-effort
 adversarial workflow ran (wf_c9f24dfb-d27: 3 lenses + 3 refuters + synthesis).
+It was STOPPED after ~37 min with 3 lens results and 2 refuter results in;
+the third refuter and the synthesis did not return, so no synthesis verdict
+is claimed. Each subagent used only read-only verbs (ToolSearch, Skill,
+mcp__gm__gm_codemode, Read, StructuredOutput): no Bash, Write, Edit,
+systemctl, podman or nft tool calls.
 
 STATUS: NOT WITNESSED. The acceptance requires a WHOLE-region withdrawal and
 recovery (DNS answers move to a surviving region; owner chain resolves to the
@@ -48,7 +53,8 @@ and backfill, i.e. a code roll. No code change was made or pushed.
 
 ADVERSARIAL VERDICT (same workflow, independent refuters, NOT a rubber stamp):
 two refuters returned refuted=true and killed load-bearing claims in the
-paragraph above. SURVIVING: the 30 s TTL roster drop, demote flipping only a
+paragraph above. The third refuter did not return before the workflow was
+stopped, so this is a PARTIAL adversarial verdict, not a full one. SURVIVING: the 30 s TTL roster drop, demote flipping only a
 node-local healthy flag, strict_chain_owner ignoring healthy, BoundedRound
 rounds ending while a partition is clean, stalled() not firing, and the
 ABSENCE of any whole-region withdrawal/recovery witness, so "already fixed"
@@ -103,6 +109,17 @@ each row carries ts + sha256 prefix; bundle sha256
   identical. Deployments/builds/databases/billing_ledger are node-local or
   per-node shards and do differ (4/25/1 deployments, 200/86 builds, 33/34
   databases). This is a BASELINE, not a post-withdrawal convergence witness.
+
+RUNNING-BINARY PROOF ON ALL SIX FLEET NODES (22:55:53Z sj7 170.106.177.140
+MainPID 1398076; 22:55:58Z fc-orlando 209.23.0.183 MainPID 903873, in
+addition to va/phx/va3/sj above): strings -a /proc/<MainPID>/exe |
+grep -F -c 'leader-only job gate: voter set' = 1 on each; the same command
+for 'peer self-report clock is behind' = 1 on each. /healthz = ok on both.
+Apex A stayed the same 6 addresses and apex NS stayed ns1/ns2.vercel-dns.com
+on both; deploy A from sj7 = 170.106.158.151,170.106.177.140 and from
+fc-orlando = 209.23.0.183,43.166.206.175 (affinity is per-vantage). These are
+complete tracing literals present in the RUNNING binary, never Rust format
+strings. All six nodes run the gate; this does NOT prove failover works.
 
 HELD (one report, cause stated): ROW region-withdrawal-recovery-fleet-drill -
 a whole-region isolation plus apex/deploy-zone DNS writes are production
