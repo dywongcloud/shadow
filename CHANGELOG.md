@@ -1,5 +1,110 @@
 # Changelog
 
+## 2026-11-29 - couchflare.com on fc-orlando: diagnosis and HELD cutover
+
+Request: "couchflare.com isnt working for the autheo node ... get it working on
+orlando". This turn is READ-ONLY on the host: no DNS write, no restart, no
+service start, no CertBundle, no CloudState mutation, no push, no roll, no
+binary change, no persistent host file written.
+
+Measured on fc-orlando (209.23.0.183) itself:
+- Public DNS: couchflare.com A -> 216.150.1.1 / 216.150.1.65 / 216.150.16.193
+  (Vercel), NS ns1/ns2.vercel-dns.com. Vercel answers HTTP/2 404 with
+  x-vercel-error DEPLOYMENT_NOT_FOUND and a valid *.couchflare.com LE cert.
+  209.23.0.183:443 with SNI couchflare.com gives TLS alert access denied.
+- hive-node.service MainPID 3017283 owns 0.0.0.0:443 with
+  acme::server_config() (SniResolver), 0.0.0.0:80, 127.0.0.1:8786 and
+  127.0.0.1:8443 (serve_tls, self-signed rcgen cert). HIVE_HTTPS_LISTEN is
+  absent, so the 0.0.0.0:443 default stands. hive-devhub.service MainPID
+  788861 owns 0.0.0.0:20187 (HTTP), 127.0.0.1:20186 (admin) and 0.0.0.0:8080.
+  A 0.0.0.0 bind covers 209.23.0.183, so no second listener can take :443
+  until the first moves.
+- "autheo node" = /opt/autheo-devhub/hive-cloud (region autheo), a SEPARATE
+  CloudState at /mnt/data/autheo-devhub/data/state.json: 394 projects, 89
+  ready deployments, 0 domains. The main CloudState at
+  /var/lib/hive/data/state.json has 962 projects, 7 ready deployments and 55
+  domains. NEITHER state mentions couchflare. Attaching a domain to the main
+  fleet's :443 owner cannot put a route into the devhub process.
+- GET http://127.0.0.1:20187/ with Host couchflare.com AND with Host
+  localhost both return 404, x-hive-error DEPLOYMENT_NOT_FOUND,
+  x-hive-served-by autheo-devhub-1. devhub-ui-private.service (Next on
+  127.0.0.1:3001) returns 200 text/html for either Host. The staged
+  /etc/nginx/autheo-staged/devhub-proxy.conf.template proxies dev.autheo.com
+  to 127.0.0.1:3001 and rewrites the Host header. nginx.service is inactive
+  and MASKED; dev.autheo.com still resolves to Cloudflare (104.26.8.156 etc).
+- /etc/haproxy/haproxy-couchflare.cfg (sha256 54e5015f..., mtime 2026-11-17
+  20:10) is staged but haproxy.service is inactive AND disabled, and
+  /etc/haproxy/certs/ is EMPTY. It binds 209.23.0.183:443, splits SNI on
+  couchflare.com/.app, terminates TLS at 127.0.0.1:9443 and forwards to
+  127.0.0.1:20187, and sends every OTHER SNI to default_backend shadw_fleet
+  -> 127.0.0.1:8443 (the SELF-SIGNED serve_tls listener).
+- A valid cert+key pair already exists at
+  /root/.acme.sh/couchflare.com_ecc/{fullchain.cer,couchflare.com.key}:
+  CN=couchflare.com, SANs couchflare.com, *.couchflare.com, couchflare.app,
+  *.couchflare.app, notBefore 2026-11-18, notAfter 2027-02-16,
+  KEY_MATCHES_CERT=1, CERT_VALID_NOW=0, Le_Webroot=dns_vercel.
+- /root/couchflare-rollback-20261118T004639Z.json (JSONL, 2 records) holds
+  the ORIGINAL Vercel zones couchflare.com and couchflare.app, each with 3
+  CAA and 2 ALIAS ("" and "*" -> cname.vercel-dns-016.com). A prior session
+  staged this cutover on 2026-11-17/18 and ROLLED IT BACK, leaving no note
+  saying why. That missing record is why this diagnosis had to be redone.
+
+Adversarial swarm wf_88718c6a-cc4 (4 agents, 142 tool uses, 732824 tokens,
+0 errors; 3 independent lenses + synthesis): all three lenses returned
+NEEDS_DNS_CUTOVER; the synthesis returned HOLD FOR A FRESH OPERATOR WORD.
+No code change, fleet roll or deploy is needed. The blocker is public DNS,
+host state, and operator approval.
+
+WITNESSED this turn (scratch files only, zero persistent host state):
+- The staged config was rebuilt into /tmp with the PEM path rewritten, the
+  default_backend repointed to a relocated ACME SNI listener, and the devhub
+  backend at BOTH 20187 (as staged) and 3001 (the UI). Running
+  sudo -n -u haproxy haproxy -c -f on both from /tmp returned RC=0. A first
+  attempt returned RC=1 with ONLY "Impossible to get back to initial
+  directory /home/sysadmin: Permission denied" - a cwd artifact, not a
+  config error; re-running from /tmp cleared it. -c validates config and
+  certificate loading, it NEVER binds a listener.
+- A composed fullchain+key PEM gave pem_key_matches_cert=1, CN=couchflare.com,
+  checkend 0 RC=0. 0640 root:haproxy is readable as the haproxy user;
+  0600 root:root is not. Private key material was never printed.
+- After cleanup: temp_removed=1, real_cert_dir_files=0, real_config_sha256
+  unchanged (54e5015f...), haproxy inactive+disabled, :443 still PID 3017283,
+  devhub MainPID 788861 unchanged, hive-node MainPID 3017283 unchanged,
+  public DNS unchanged.
+
+TWO defects in the staged config that the swarm did not find:
+1. backend devhub_http -> 127.0.0.1:20187 answers DEPLOYMENT_NOT_FOUND for
+   EVERY Host, so activating the staged config even with a valid PEM still
+   serves a 404. Either repoint that backend to 127.0.0.1:3001 (the DevHub UI,
+   measured 200 for any Host) or attach couchflare.com in the DEVHUB CloudState
+   so aliases_full routes it. The latter needs a production AND Ready
+   deployment of an operator-named project. Which site the domain should
+   serve is not decidable from the request.
+2. TCP-mode passthrough makes the fleet edge see 127.0.0.1 as the client IP
+   for EVERY non-couchflare SNI. hive-cloud has NO PROXY-protocol decoder, so
+   send-proxy is not an option and the edge's real-TCP-peer rule regresses;
+   option forwardfor XFF is not trusted by the edge. This residual must be
+   accepted by the operator, not silently absorbed.
+
+HELD at world-scoped one-way doors (fresh operator word first):
+- Public Vercel DNS cutover of couchflare.com: create and verify A
+  209.23.0.183 BEFORE deleting either ALIAS, keep all 3 CAA and keep NS at
+  ns1/ns2.vercel-dns.com (acme.sh dns_vercel needs them to renew), never
+  write an apex NS. Restoring the zone is exact but not instantaneous
+  (NS 86400, flattened A 1800, recursive A 390).
+- One production restart of hive-node.service by MainPID (NEVER pkill -x
+  hive-cloud: DevHub shares this host) with HIVE_HTTPS_LISTEN=127.0.0.1:9444.
+  It briefly darkens :443 for ALL fleet TLS and has a blast radius beyond
+  the listener (KillMode=process, cells outlive the process). Rollback is a
+  SECOND production restart, not an instant undo.
+- Starting a new public :443 listener via a DEDICATED, non-enabled
+  haproxy-couchflare.service (not the distro unit, which loads the :5000
+  example config), so a reboot restores the original :443 owner.
+- Any CloudState domain attachment, TXT publication, or project/tenant
+  ownership decision.
+No push. No test files. No secrets, environment values or API keys printed,
+stored or requested. Committed locally as dywongcloud only.
+
 ## 2026-11-29 - fc-orlando: end-to-end repository build witnessed ("proceed")
 
 At the operator's word "proceed" following the handoff, the largest open
