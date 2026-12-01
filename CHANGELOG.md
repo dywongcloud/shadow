@@ -1,5 +1,107 @@
 # Changelog
 
+## 2026-12-01 - AAA finish line: one shared-primitive fix, adversarial verification, and a NEGATIVE fleet drill witness
+
+Task at the operator's request: get across the AAA finish line end to end, and make
+multi-region failover on shadw.cloud work over the p2p mesh, proved by live execution.
+The AAA row is local-only (no production push/roll), so this pass closes the reachable
+invariant defects, runs every gate, and executes a bounded live drill from a FLEET
+vantage. No push, no roll, no DNS write, no persistent /etc edit, no restart, no
+service stop.
+
+ADVERSARIAL DERIVATION (wf_3073cc2b-ed3, 3 lenses + 3 independent refuters, all 6
+returned; 720620 subagent tokens, 57 tool uses, 520274 ms). Every refuter returned
+refuted=true, but each carried a survives list: the refutations killed ANCHOR
+OVERCLAIMS (wrong AGENTS.md line numbers, "one fleet-agreed shared primitive", "all
+leader-only jobs call may_act", "no apex NS write is expressible", "plan_writes has a
+verified rollback"), not the two reachable defects. Both defects were re-read verbatim
+at their file:line before any edit. Dispatch id 1796088287738-4927-b8f6b37448c95366;
+source sha256 2de7de79d00ecd37e2d5b18131a1a123f7e2201c8861a9697aa1093d6e30712b is the
+drill output below, not the swarm.
+
+REACHABLE DEFECT 1 (FIXED AT THE SHARED PRIMITIVE). store_sync::reconcile_on_promotion
+wholesale-replaced non-MERGE stores from >=2 peer-corroborated snapshots with no
+OwnerSource::may_adopt_wholesale_from predicate; only the follower-pull lane had one
+(store_follower.rs:137-148). A backup chain owner that resolves itself only because
+the head is dark in its own view could therefore replace fleet-wide secrets. FIX:
+wholesale_adoption_permitted(cloud) asks the SAME predicate at the moment of adoption
+(store_sync.rs:779-792), including mesh isolation; a refused wholesale replace still
+allows MERGE_STORES per-row merges. Because the promotion loop set
+reconciled_this_term=true before its network await, a transient owner-view blip would
+have turned the HOLD into a term-long loss of the outgoing leader's trailing writes;
+reconcile_on_promotion now returns a completion flag and main.rs:4795 consumes it, so
+a mid-fetch ownership change retries next tick while a node that was never an agreed
+owner HOLDs for its term without a fetch storm. Also re-asked once at fetch start.
+
+REACHABLE DEFECT 2 (NOT FIXED; recorded as a row, not smuggled in). dnsserver::
+apex_ns_names advertises a healthy node that merely CLAIMS dns_ns and has a public
+address, while the parent publishes NS only from dns_ns && dns_validated with
+publishable() flap damping (vercel_dns.rs:307, :824-862). A first fix that added a
+proof gate plus a HOLD cache was WRITTEN, then REVERTED after adversarial verification
+(wf_1aefb429-b75) found six defects in it, two critical: apex_ns_rrs(cloud, false) at
+dnsserver.rs:545 also serves TENANT zone apex NS queries, so the process-wide cache
+slot would leak deploy-zone NS names into tenant answers; and the child would still
+disagree with the parent's withheld set during a flap. A second addition (a per-store
+still_permitted recheck in store_follower::pull_batch) was likewise REVERTED: it let a
+partitioned minority view discard the legitimate chain head's canonical bytes. Both
+reverts are verified by git diff showing only two modified source files. Monotonicity
+holds: no fixed condition was traded for a new one.
+
+THIRD FINDING (TENSION, deliberately not changed). The 30 s last_seen_ms cutoff in
+crates/hive-edge/src/region.rs:839 has no streak/stall gate, but it IS the mechanism
+that removes a dark region from Seer and placement. During a real withdrawal the
+gossip loop still ends rounds (measured below), so gating this cutoff would WEAKEN
+failover. The whole-runtime-freeze case belongs at a shared liveness primitive with a
+fleet-wide witness, not at this cutoff.
+
+GATES (all run on the FINAL tree, after the reverts and the repair): cargo check
+-p hive-cloud --locked exit 0 with 73 pre-existing warnings; cargo test --workspace
+--locked exit 0, 0 failures and 0 error[E (run twice, once before and once after the
+repair); scripts/
+check-contract-bindings.py --check PASS bindings=34 layers=4 gates=35 secrets_clean=1;
+scripts/cli-acceptance.sh 35 passed 0 failed (non-fatal Darwin /private/tmp rm
+Permission denied cleanup warnings); git diff --check clean on the FINAL tree;
+59 added / 8 removed lines in store_sync.rs and 1 added / 2 removed in main.rs, all
+ASCII. No test files were written.
+
+BOUNDED LIVE DRILL (NEGATIVE WITNESS, id failover-drill-20261201T015500Z,
+sha256 2de7de79d00ecd37e2d5b18131a1a123f7e2201c8861a9697aa1093d6e30712b,
+utc 2026-12-01T02:00:18Z..02:01:12Z). Performed from the va FLEET vantage
+43.166.206.175, never the laptop. Served a URL from the node to itself FIRST
+(healthz 200, edge 308). Fail-closed preflight (no pre-existing blackholes, tools
+present), then two runtime-only ip -4 route blackholes to the WHOLE san-jose region
+(170.106.158.151, 170.106.177.140), a detached 100 s rollback watchdog, a trap, an
+explicit restore, and a post-check. RESULT: DNS ANSWERS DID NOT MOVE. before/during/
+after seer A, ECS san-jose A, deploy NS, apex A and apex NS are byte-identical;
+nodes=11, chain_present=1111, first_present_index=0, isolated=False throughout.
+Journal 01:59:50..02:02:30 holds 102 lines, 0 leader-only HOLD lines and 0
+withdrawal lines; gossip rounds kept ending ("gossip target missed the round deadline
+twice running ... and still dials"). A single-vantage route blackhole does NOT age a
+region out of the gossiped registry (relay transport), so this is NOT a whole-region
+withdrawal witness. "Already fixed" remains STATE_UNMAPPED; multi-region failover is
+NOT claimed fully working.
+
+WHAT IS WITNESSED by that drill: no corruption, no orphaned deployments, and ONE
+canonical state - projects keyset 3a0a8b0eabc566e9e05b, domains elemset
+42b87397d4367194ad77, orgs elemset 7855e088eab05cc250d0, project_tombstones full
+7be641a4fd4908a0488c and enterprise full 886ec063370f295cfa46 are byte-identical on
+va, phx and va3 BEFORE (01:57:58Z) and AFTER (02:02Z), with deployment counts
+va=4 phx=25 va3=1 unchanged. Restoring leaves no stale A/NS. Rollback landed:
+blackhole_routes=0, both routes via 10.0.0.1 dev eth0, watchdog_hits=0, healthz=ok,
+MainPID 65129 active throughout. RUNNING binary proved with COMPLETE tracing
+literals, never Rust format strings: "leader-only job gate: voter set"=1,
+"leader-only job"=4, "peer self-report clock is behind"=1.
+
+CRITICAL RESIDUAL: that RUNNING binary contains NONE of the new gate literals
+(NEW_GATE_LITERAL_count=0, OLD_ADOPT_LITERAL_count=1, SEER_PROOF_LITERAL_count=0 on
+MainPID 65129). No roll happened, by the guardrail. A real whole-region withdrawal on
+this pre-fix binary could therefore exercise the exact ungated wholesale-adoption
+path this fix closes. The true withdrawal/recovery drill (stop by MainPID on the
+region's nodes, or a PEERS-regenerated scripts/hive-lockdown.sh partition) is a
+production one-way door needing the operator's word first; it is held in the existing
+PRD row region-withdrawal-recovery-fleet-drill. No push, no roll, no DNS write, no
+persistent /etc edit, no restart, no service stop, no state mutation, no test files.
+Commit is LOCAL ONLY.
 ## 2026-11-30 - shadw.cloud multi-region failover: derivation + bounded live baselines (NOT witnessed)
 
 Task at the operator's request: make multi-region failover over the p2p mesh

@@ -4792,8 +4792,7 @@ fn spawn_promotion_reconcile_loop(cloud: Arc<CloudState>) {
                 if reconciled_this_term {
                     continue;
                 }
-                reconciled_this_term = true;
-                store_sync::reconcile_on_promotion(&cloud).await;
+                reconciled_this_term = store_sync::reconcile_on_promotion(&cloud).await;
             }
         }
     });

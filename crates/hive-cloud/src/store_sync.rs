@@ -680,7 +680,13 @@ pub async fn fetch_snapshot(
 /// window. Promotion merges are authoritative mutations, so they are queued for persistence
 /// immediately: otherwise a hard crash before the periodic capture could lose a newly recovered row
 /// or tombstone and reboot into the stale local snapshot.
-pub async fn reconcile_on_promotion(cloud: &Arc<CloudState>) {
+/// Returns whether the reconcile completed for this ownership term. A wholesale HOLD
+/// caused by ownership changing DURING the peer fetch returns false, so the caller
+/// retries next tick instead of marking the term reconciled and losing the trailing
+/// writes forever. A node that is simply not an agreed owner returns true: wholesale
+/// adoption is correctly refused for the whole term, MERGE_STORES still reconcile, and
+/// the term resets on its own when real ownership changes.
+pub async fn reconcile_on_promotion(cloud: &Arc<CloudState>) -> bool {
     let mut peers: Vec<(String, String, String)> = cloud
         .registry
         .nodes()
@@ -695,7 +701,7 @@ pub async fn reconcile_on_promotion(cloud: &Arc<CloudState>) {
              -- starting from local state only; any write the outgoing leader accepted in \
              its trailing sync window, if unpulled by every other peer too, is unrecoverable"
         );
-        return;
+        return true;
     }
     let peer_names: Vec<String> = peers.iter().map(|(n, _, _)| n.clone()).collect();
 
@@ -724,16 +730,24 @@ pub async fn reconcile_on_promotion(cloud: &Arc<CloudState>) {
         }
     };
 
+    let wholesale_at_start = wholesale_adoption_permitted(cloud);
     let mut adopted: Vec<&'static str> = Vec::new();
+    let mut retry = false;
     let (large, small): (Vec<usize>, Vec<usize>) =
         (0..REGISTRY.len()).partition(|&i| hints[i] > LARGE_STORE_BYTES);
     let small_results = futures::future::join_all(small.iter().map(|&i| fetch_all(i))).await;
     for (&store_idx, candidates) in small.iter().zip(small_results) {
-        adopt_on_promotion(cloud, store_idx, &before[store_idx], &candidates, &mut adopted);
+        retry |= adopt_on_promotion(
+            cloud, store_idx, &before[store_idx], &candidates, &mut adopted,
+            wholesale_at_start,
+        );
     }
     for store_idx in large {
         let candidates = fetch_all(store_idx).await;
-        adopt_on_promotion(cloud, store_idx, &before[store_idx], &candidates, &mut adopted);
+        retry |= adopt_on_promotion(
+            cloud, store_idx, &before[store_idx], &candidates, &mut adopted,
+            wholesale_at_start,
+        );
     }
     if !adopted.is_empty() {
         crate::persist::persist(cloud);
@@ -742,8 +756,10 @@ pub async fn reconcile_on_promotion(cloud: &Arc<CloudState>) {
         peers = ?peer_names,
         stores_checked = REGISTRY.len(),
         stores_adopted = ?adopted,
+        retry,
         "store_sync: promotion reconciliation complete"
     );
+    !retry
 }
 
 /// Adopts what the peers served for one store at promotion (`candidates`: `(peer, bytes)`, empties
@@ -769,13 +785,36 @@ pub async fn reconcile_on_promotion(cloud: &Arc<CloudState>) {
 /// A write this node accepted DURING the fetch window is in `local` and in no peer's copy, so
 /// replacing wholesale would silently drop an already-acknowledged write: the local copy is kept,
 /// since the outgoing leader's trailing writes are the lesser loss.
+/// Wholesale replacement is admissible only from an owner every node agrees on
+/// (`OwnerSource::may_adopt_wholesale_from`): the configured chain HEAD, or the identity
+/// election on a chain-less mesh. A backup chain owner that resolves itself only because
+/// the head is dark in its own view must never replace fleet-wide stores from peer
+/// snapshots; it reconciles MERGE_STORES row by row only. Asked at the moment of
+/// adoption, not once at loop start: the peer fetch is a network wait long enough for
+/// the head to reappear and depose a backup owner.
+fn wholesale_adoption_permitted(cloud: &Arc<CloudState>) -> bool {
+    if cloud.mesh_health().isolated {
+        return false;
+    }
+    let chain = crate::cluster::Cluster::owner_chain_from_env();
+    cloud
+        .control_plane_leader_with_source()
+        .is_some_and(|(owner, source)| {
+            owner == cloud.node_name && source.may_adopt_wholesale_from(&owner, &chain)
+        })
+}
+
+/// Returns true when a wholesale HOLD was caused by ownership changing DURING the
+/// fetch, so the caller retries the trailing writes next tick rather than dropping
+/// them for the whole ownership term.
 fn adopt_on_promotion(
     cloud: &Arc<CloudState>,
     store_idx: usize,
     before: &[u8],
     candidates: &[(String, Vec<u8>)],
     adopted: &mut Vec<&'static str>,
-) {
+    wholesale_at_start: bool,
+) -> bool {
     let store = &REGISTRY[store_idx];
     let local = (store.snapshot)(cloud);
     if MERGE_STORES.contains(&store.name) {
@@ -795,7 +834,7 @@ fn adopt_on_promotion(
                 );
             }
         }
-        return;
+        return false;
     }
     let mut by_bytes: HashMap<&[u8], Vec<&str>> = HashMap::new();
     for (peer_name, bytes) in candidates {
@@ -809,7 +848,7 @@ fn adopt_on_promotion(
         .filter(|(bytes, corroborators)| bytes.len() > local.len() && corroborators.len() >= 2)
         .max_by_key(|(bytes, _)| bytes.len());
     let Some((bytes, corroborators)) = best else {
-        return;
+        return false;
     };
     if local != before {
         tracing::warn!(
@@ -821,7 +860,18 @@ fn adopt_on_promotion(
              this node accepted writes to the store during the fetch, which a wholesale replace \
              would drop"
         );
-        return;
+        return false;
+    }
+    if !wholesale_adoption_permitted(cloud) {
+        tracing::warn!(
+            store = store.name,
+            from_peers = ?corroborators,
+            "store_sync: promotion reconciliation HELD a wholesale replace -- the resolved owner is not one every node agrees on (backup chain owner or fallback); MERGE_STORES still reconcile per row"
+        );
+        // Only a HOLD that appeared DURING this fetch needs a retry. A node that was
+        // never an agreed owner already holds for its whole term; retrying every tick
+        // would re-fetch peer snapshots forever without ever being allowed to adopt.
+        return wholesale_at_start;
     }
     if let Some(n) = (store.adopt)(cloud, bytes) {
         adopted.push(store.name);
@@ -836,4 +886,5 @@ fn adopt_on_promotion(
              accepted"
         );
     }
+    false
 }
