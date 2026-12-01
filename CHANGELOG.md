@@ -45,7 +45,10 @@ disagree with the parent's withheld set during a flap. A second addition (a per-
 still_permitted recheck in store_follower::pull_batch) was likewise REVERTED: it let a
 partitioned minority view discard the legitimate chain head's canonical bytes. Both
 reverts are verified by git diff showing only two modified source files. Monotonicity
-holds: no fixed condition was traded for a new one.
+holds: no fixed condition was traded for a new one. That verification is PARTIAL: 3 lenses
+and 1 of 2 refuters returned; the surviving claims were either read from a mid-edit
+snapshot (claim 1, since repaired) or describe pre-existing Target::still_permitted /
+pull_large conditions that this change does not touch. No synthesis verdict is claimed.
 
 THIRD FINDING (TENSION, deliberately not changed). The 30 s last_seen_ms cutoff in
 crates/hive-edge/src/region.rs:839 has no streak/stall gate, but it IS the mechanism
