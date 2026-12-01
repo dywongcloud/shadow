@@ -1,5 +1,68 @@
 # Changelog
 
+## 2026-12-01 - macOS Litebox lane, relay-only peer resolution, and the HTTP-first gateway gate
+
+At the operator's correction that macOS nodes must run macOS Litebox and that a
+peer with no public IP must still be resolvable, live execution from TWO fleet
+vantages (fc-virginia 43.166.206.175 and fc-phoenix 93.188.162.67) measured all
+five macOS LAN peers (shadw1, shadw2, shadw4, fc-lax, fc-lax3) with
+connectivity=healthy, latency_ms 104-182, iroh_addr containing Relay
+addresses, public_ip=None and backend=mock. Both vantages returned the same 11
+nodes byte-for-byte. A live admin fan-out from fc-virginia answered
+/v1/functions 200 (1 item), /v1/cron?local=true 200 and /v1/metrics?minutes=1
+200 (2 series). They ARE resolvable today: schedule::dialable
+(schedule.rs:311-324) admits a Relay in iroh_addr with no public address,
+fetch_from_host (admin.rs:7600-7636) falls back from an HTTP admin URL to iroh
+gossip, and Seer's apps_host_owner (dnsserver.rs:89-115) resolves a label to a
+node NAME with lb_records supplying healthy A/AAAA when node_addr_rrs is empty.
+
+backend=mock on Darwin is by construction, not a missing conversion:
+LiteboxBackend::is_supported() requires cfg!(target_os="linux"). macOS Litebox
+is the SEPARATE per-Node-function lane litebox_macos inside MockBackend
+(mock.rs:498-501, litebox_macos.rs:37-63); HIVE_LITEBOX_VERIFIED must stay
+unset on Darwin because it selects the Linux backend. Its capability is PROBED
+by a runner binary plus a real sudo -n <runner> --help round trip plus the
+staged rootfs, never assumed. Node-local probes: shadw2 (192.168.1.89) and
+shadw4 (192.168.1.5) each have runner sha efa919f8e640ad91 (4,269,296 bytes),
+/etc/sudoers.d/hive-litebox-macos, rootfs sha 51cf182a3cb03fe7 (167,311,360
+bytes) and sudo -n help exit 0, so the lane is live on those two. fc-lax3
+(192.168.1.46) has the rootfs but no runner, no sudoers grant and sudo -n
+exit 1; shadw1 (192.168.1.82) SSH is flaky; fc-lax (192.168.1.81) SSH is down.
+
+Fixed at the shared primitive, LOCAL commit only (not rolled):
+crates/hive-cloud/src/edge.rs same_region_http_first previously accepted ANY
+non-empty gateway. A no-public-IP same-region peer advertises
+http://0.0.0.0:8787 or http://127.0.0.1:8787, so HTTP-first spent pass 0 on a
+self-loopback address that usable_gateway (edge.rs:2108-2114) already rejects
+for the iroh_cooled branch; attempted then made the non-idempotent retry guard
+break out of the candidate loop before iroh was tried at all. HTTP-first now
+asks usable_gateway, so relay-only peers go straight to the working mesh path.
+iroh_cooled already asked the same predicate; the two branches now agree.
+
+Held once, with cause (world-scoped one-way doors, operator word required):
+(1) enabling macOS Litebox on shadw1/fc-lax3/fc-lax needs a persistent
+/etc/sudoers.d grant and the newer SIGNED runner with --hvf; the staged
+runner's --help has no --hvf (flags: env, forward-env, gateway-ip, guest-ip,
+help, initial-files, tun-device-name, unstable) and the upstream x18/X16
+guest-resume fault crashes Node intermittently, so enabling it converts a
+clean NODE_RUNTIME_MISSING fault into a 60 s wait_tcp_ready failure;
+(2) fc-lax 192.168.1.81 needs physical/network access; (3) the three Linux
+Litebox hosts (fc-sanjose, fc-sanjose-7, fc-phoenix) have NO
+/var/lib/hive/build-executor.json declaration and advertise
+build_isolation_protocol=None; loading that contract is the sanctioned
+ansible/playbooks/nw-build-executor.yml roll, which also needs a NEW reviewed
+base digest (never invent one); (4) this edge.rs fix needs a roll before the
+RUNNING binary carries it. The three Firecracker hosts are REAL microVMs and
+must never be downgraded to Litebox.
+
+Gates: cargo test --workspace --locked 0 failed; scripts/cli-acceptance.sh
+35 passed / 0 failed; scripts/check-contract-bindings.py --check PASS
+bindings=34 layers=4 gates=35 fail_open=4 secrets_clean=1; git diff --check
+clean. Evidence bundle id=relay-only-peer-resolution-20261201
+sha256=f12a0dfb880f040717b2b7378ae6101a4a323633fa91129675886022216bd97b
+utc=2026-12-01T06:31:45Z. No test files, no push, no roll, no DNS write, no
+persistent host edit, no tenant state mutation.
+
 ## 2026-12-01 - warp (samyfodil/warp) substrate research: native addons impossible, Next.js only via a rebuilt standalone server
 
 Research at the operator's request: can ARBITRARY Node.js apps, including native

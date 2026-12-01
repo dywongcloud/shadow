@@ -691,9 +691,14 @@ async fn edge_pipeline_inner(
 
             'cands: for cand in &cands {
                 let cand_start = std::time::Instant::now();
+                // A peer with no public IP advertises its bind address (`0.0.0.0` / `127.0.0.1`).
+                // That is not a route: HTTP-first would spend this candidate's only attempt on a
+                // non-public address, and a non-retryable method then breaks out of the candidate
+                // loop before the working iroh path is tried. Only a gateway another node can reach
+                // earns HTTP-first; relay-only peers go straight to the mesh.
                 let same_region_http_first = !cand.region.is_empty()
                     && cand.region == region
-                    && !cand.gateway.trim().is_empty();
+                    && usable_gateway(&cand.gateway);
                 let iroh_cooled = !same_region_http_first
                     && mesh.is_some()
                     && node_iroh.contains_key(&cand.node_id)
