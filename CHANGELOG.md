@@ -1,5 +1,105 @@
 # Changelog
 
+## 2026-12-01 - warp (samyfodil/warp) substrate research: native addons impossible, Next.js only via a rebuilt standalone server
+
+Research at the operator's request: can ARBITRARY Node.js apps, including native
+node-gyp .node addons and Next.js apps, run in warp with no app reconfiguration
+or recompilation? VERDICT: NO for arbitrary/native, QUALIFIED YES for a
+specifically rebuilt Next.js standalone production server. Full evidence in
+docs/warp-substrate-verdict.md. Evidence bundle id=warp-substrate-research-20261201
+sha256=8cbf70b816ed8a63a22edf5b054cb12cb900202dd36f330dcaa4ea6a0634e12a
+utc=2026-12-01T03:43:29Z. Research and bounded local live execution only: no
+code change, roll, push, deploy, DNS write, persistent host edit or tenant state
+mutation.
+
+WHAT IT IS: github.com/samyfodil/warp, "Secure JavaScript and Python for the AI
+era", Apache-2.0, created/pushed 2026-11-30, 1 star, 1 fork, 0 issues, 0
+releases, 0 tags, 24 commits, "under active development" before 1.0. A from-
+scratch pure-Go engine (no V8/CPython binary/cgo/LLVM): JS and Python 3.12
+compile to one register bytecode, run on an interpreter or linked amd64/arm64
+machine code in one capped arena with no ambient authority. nodejs/ is a Go
+Node.js compatibility layer; test262 reports 50,564/50,606 pass (JS language
+conformance, NOT Node module/API parity - README: "A module being present does
+not mean it matches Node.js's API completely").
+
+BUILT AND RUN LOCALLY: source tarball unpacked into its own directory, built with
+go1.26.1 + GOTOOLCHAIN=auto (module asks Go 1.27), CGO_ENABLED=0, into a
+93,367,554-byte static binary; probes in a separate directory passed by absolute
+path. Live: warp -e 2,4,6; warp node reports process.versions.node=v23.11.1,
+Bun=undefined; a plain node:http server on $PORT returns HTTP 200 (fs read 858
+bytes, net.listen binds, PORT and cwd pass through); require("sharp") fails
+"ERR_DLOPEN_FAILED: ... sharp-darwin-arm64-0.35.4.node: warp cannot load native
+addons"; process.dlopen on a real .node gives the same; our unchanged
+examples/bun-basic-api/server.js gives "ReferenceError: Bun is not defined";
+34 of 42 probed node: builtins load, 8 missing (http2, inspector, wasi, sqlite,
+test, trace_events, repl, sys); require("next") works but
+require("next/dist/server/next-server") fails on "No such built-in module:
+node:inspector"; our real Next 16.3.3 app has no .next/standalone/server.js.
+
+NATIVE ADDONS ARE A HARD WALL BY DESIGN: nodejs/process/methods.go:138-170 says
+"Warp runs no native code" and process.dlopen always throws ERR_DLOPEN_FAILED
+"warp cannot load native addons"; nodejs/require/resolve.go:277-288 probes only
+path, .js, .json (findIndex only index.js, index.json); cmd/warp/build.go:163,
+384-385,547-549 leaves addons out and refuses one in the module graph;
+docs/61-warp-archive.md:115-116,167 says a .node "cannot run on warp".
+Exhaustive gm.codesearch over 4,612 files found ZERO occurrences of
+better-sqlite3, node-gyp-build, require("bindings") or require('bindings') and
+no Go port of any native npm module (bcrypt hits are crypto algorithm names,
+sqlite3 hits are Python stdlib, sharp hits are English prose). Live: warp build
+with a .node in the graph exits 2 and writes NO archive; the same project with a
+JS module instead exits 0 and writes one. Our UI depends on 6 real .node
+binaries (sharp, @next/swc, @cbor-extract, @unrs/resolver-binding, fsevents).
+crates/hive-cloud/src/browser_artifacts.rs:88-110 already records this class as
+unimplementable in a non-native substrate.
+
+NEXT.JS IS A CURATED RECIPE, NOT ARBITRARY: README:173 "It runs a Next.js
+production server" and docs/67/74/77/79 benchmark Next.js SSR (docs/74: warp
+426 req/s at 2,363 us CPU/request vs node 1,672 req/s at ~680 us, ~3.9x slower).
+docs/61-warp-archive.md:140-171 requires a real "next build" in standalone mode
+with copied public/static, runs it via the host's real npm (cmd/warp/build.go:
+209-219 shells out to <pm> run build), needs a REWRITTEN start script
+"node .next/standalone/server.js", refuses "next start" (live witnessed),
+pre-installed dependencies, a sealed .warp archive (computed require/import()
+needs -include), and no native addon anywhere in the graph. Bundler output
+(Vite/esbuild/Rollup/tsup) is the "usual input", not TS/JSX source. npm registry
+check: next@16.4.6 declares 9 optional native dependencies (8 platform
+@next/swc-* packages plus sharp@^0.35.5) and @next/swc-darwin-arm64@16.4.6 has
+main=next-swc.darwin-arm64.node, a .node binary as package entry - so any of
+these in the runtime graph is refused. That is the reconfiguration the
+requirement forbids.
+
+INTEGRATION: our six runtime classes (crates/hive-core/src/proto.rs:145-192),
+capability probe/advertise (resources.rs:29-45,125-165), placement gate
+(schedule.rs:128-140) and env_clear in every backend mean a primary switch needs
+a new Runtime variant, a new probed capability bit, contract-binding and
+digest-pinned artifact work - a roll needing the operator's word. AGENTS.md:
+Litebox is NOT Firecracker/gVisor isolation, so a substrate swap is a security
+decision. Warp's Go embedding API defaults to NO host (no files/sockets/
+processes/env), a different contract from our $PORT server cells.
+
+NARROW ROLE (not primary): an opt-in untrusted-code sandbox for a reviewed
+subset of pure-JS Node apps or Python 3.12 scripts (hard memory cap, interrupt/
+deadline, no ambient authority are its strongest properties), and a secondary
+runtime for Next.js apps already in standalone mode with no native addons, once
+1.0 lands and a compatibility matrix over OUR workload classes exists. Not for
+node-gyp/native addons, Bun globals, next dev/next start, or arbitrary
+create-next-app trees.
+
+ADVERSARIAL WORKFLOW wf_06008d58-43d (3 lenses + 2 refuters) PARTIAL: 2 lenses
+returned, both arbitrary_node_supported=false / native_addons_supported=false /
+nextjs_supported=false at high confidence (integration-cost: 14 evidence items /
+11 blockers; nextjs-claim: 12 evidence items / 4 blockers). The nextjs=false
+answer is for ARBITRARY unmodified Next.js; that lens's steelman explicitly
+holds only for a reconfigured standalone production server, matching the
+QUALIFIED YES above. integration-cost independently names the new Runtime
+variant, new NodeInfo capability field + probe, a third InterpreterNeeds flag,
+env_clear(), the V8-specific Litebox NODE_OPTIONS bind shim, and the
+operator-authorized roll; it warns that mislabeling warp as Runtime::Node would
+assert V8-only NODE_COMPILE_CACHE behaviour the engine lacks. The third lens
+(pro-native) and both refuters had not returned when committed; NO synthesis
+verdict is claimed. This verdict stands on the live witnesses and upstream
+source quoted here. No test files. Commit LOCAL ONLY; no push.
+
 ## 2026-12-01 - Edge.js (edgejs.org) substrate research: NOT a viable universal primary runtime
 
 Research at the operator's request: is Edge.js a viable substrate and PRIMARY
