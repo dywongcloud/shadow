@@ -1,5 +1,49 @@
 # Changelog
 
+## 2026-12-01 - bounded guarded reclaim on fc-sanjose to 255 GB free
+
+At the operator's "proceed, free up space on san jose too i expect it to have
+atleast 200-300 gb free". The chain head was at 2.0T/2.0T with 15 GB visible
+free (f_bavail 2212 MiB but f_bfree 7344 MiB: 1310714 reserved 4 KiB blocks,
+5 GiB, hidden from tenants). No binary roll, no push, no DNS write, no
+inventory edit, no test files.
+
+MEASURED BLOAT, not guessed: /var/lib/containers 626568 MB;
+litebox-cache/litebox-images-v1 620600 MB (apps 2208 entries/264407 MB,
+runtimes 1009/344430 MB, refs 3931, .tmp 64/11760 MB); runtime-artifacts-v1
+541334 MB (packages-v1 274595 MB plus 2227 hash dirs); deploys 132067 MB;
+/root 83231 MB; guardian.stuck-* and .bak-* 18 GB. Podman reported 584.6 GB
+of images with 576.4 GB (99%) reclaimable and 915 dangling.
+
+ROOT CAUSE of the duplication: a node binary PATH change re-archives every
+deployment under a new `<kind>:<canonical bin path>` runtime key, and
+`superseded_runtime_keys` retires the old key only on publish or a hit. 300
+runtime archives were referenced by NO ref (109552 MB). The built-in
+`gc_artifacts_locked` never reaped them because 95 refs name a runtime archive
+that no longer exists, and its `open_regular(&runtime_name).with_context(..)?`
+aborts the WHOLE pass before any reap. That abort is a code-level fail-closed
+class held for a roll; this run repaired the data, not the guard.
+
+STAGE 1 (litebox artifact orphans): mirrored `gc_artifacts_locked`'s guards
+exactly - non-empty keep-set derived from ALL 3931 refs (keep_apps 2207,
+keep_runtimes 804), grace age 600 s, reap fraction 0.1006 under the 0.5 cap,
+regular files only, and a final /proc/*/fd scan so no in-flight cold start
+lost an archive it was reading. Removed 330 files / 116061 MB with zero
+failures: 300 runtimes/109552 MB, 1 app/762 MB, 29 .tmp/5747 MB.
+
+STAGE 2 (dangling podman images): non-empty keep-set of 4756 tagged images
+plus ALL container ImageIDs, orphan fraction 0.1617 under 0.5, no
+RepoTags/RepoDigests, no state.json reference, no dpl/hive/rootfs/artifact
+label (the dpl-dpl- double-prefix guard), explicit `podman image rm` per ID,
+never a prune, never a volume prune, no container removal, no state edit.
+Stopped at the 260000 MB target after 23 images / 135482 MB.
+
+FINAL WITNESS: df 255G free / 260108 MB / 88% used; healthz 200;
+verify-firewall --lock-held rc=0; declaration sha 5174cd0f6f425d71 unchanged;
+62 containers / 58 running; images 5549 with 892 dangling; litebox apps 2207
+and runtimes 709, .tmp empty; two-vantage mesh still reports all six Linux
+hosts build_isolation_protocol=1. bavail went 14489 -> 260120 MB.
+
 ## 2026-12-01 - BuildExecutor live on all six Linux fleet hosts
 
 At the operator's "proceed get build isolation configured and working for
