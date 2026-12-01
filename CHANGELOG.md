@@ -1,5 +1,101 @@
 # Changelog
 
+## 2026-12-01 - BuildExecutor live on all six Linux fleet hosts
+
+At the operator's "proceed get build isolation configured and working for
+everyone, fix any issues that come up along the way". All six non-retired
+Linux hosts now publish a coherent reviewed /var/lib/hive/build-executor.json,
+pass the boot-time BuildExecutor live probe, and advertise
+build_isolation_protocol=1 from two independent fleet vantages. No binary
+roll, no push, no DNS write, no test files.
+
+WHAT THE CODE REQUIRES: build_executor::init_installed() is boot-only
+(OnceLock), so publishing a declaration does not advertise the capability
+until hive-node.service restarts. main.rs:948 logs "BuildExecutor live probe
+passed" on success and BUILD_ISOLATION_UNAVAILABLE on failure; main.rs:1137
+puts the protocol into NodeInfo; schedule.rs:260 gates repository-build
+placement on Some(BUILD_EXECUTOR_PROTOCOL_V1).
+
+RE-VERIFIED WRONG: the earlier "needs a NEW reviewed base digest" hold is
+false. ansible/roles/hive_build_executor/vars/main.yml is byte-identical to
+the REVIEWED_* constants in crates/hive-cloud/src/build_executor.rs: archive
+sha256 9e40310b3b... / 459059200 bytes, manifest feb1c13108..., config (the
+builder image id) 3c7f08e2e6..., runsc release-20260817.0 sha256
+048b89aada..., uid/gid 65532. The sanctioned
+ansible/playbooks/nw-build-executor.yml with an explicit be_target and
+build_executor_builder_source=oci_archive loads that reviewed archive. No
+digest was invented, the Rust lane stayed off, and the opt-in
+hive_build_executor role was never stacked on the same host. PRE-ROLL:
+scripts/audit-secret-keys.sh clean on all six hosts, .vault_pass present,
+ansible_pkg_mgr=dnf and ansible_service_mgr=systemd on every target.
+
+fc-phoenix carried a STALE generation (colon-form policy-id sha256:a3f228...,
+172.31.252.0/24, dns [1.1.1.1,8.8.8.8]), which 30-network.yml would refuse.
+Removed only after a zero-attached-container guard and a host-side JSON
+backup. Provisioned, then restarted by MainPID 2663697 -> 2667576:
+boot_probe_passed=1, no BUILD_ISOLATION_UNAVAILABLE, self_healthz=200.
+
+fc-sanjose-7 lacked the reviewed archive. Staged it from fc-virginia-3 by a
+direct SSH stream on port 22 (no ad-hoc file server), byte- and SHA-verified
+(459059200 / 9e40310b3b...), mode 0644 root:root. Provisioned, then
+restarted by MainPID 1398076 -> 2671401: boot_probe_passed=1, health 200.
+Fresh provisioning measured gvisor release 304 MB and a NET DECREASE in
+/var/lib/containers/storage (34811 -> 33565 MB).
+
+fc-sanjose (the chain head) was the hard case: /dev/vda2 2.0T at 100%,
+f_bavail 2212 MiB but f_bfree 7344 MiB, because 1310714 reserved 4 KiB
+blocks (5 GiB) are hidden from tenants. The reviewed archive was already
+present and SHA-verified, but both OCI layers were absent from the podman
+overlay store, so provisioning had to write about 2 GiB. A BOUNDED GUARDED
+RECLAIM created the headroom: keep-set 4760, 917 dangling images, orphan
+fraction 0.1624 (under HIVE_GC_MAX_REAP_FRACTION 0.5); candidates excluded
+every RepoTags/RepoDigests, every container ImageID (running OR stopped),
+every state.json reference, and every label/comment/cmd containing
+dpl/hive/rootfs/artifact (the dpl-dpl- double-prefix guard). Exactly two
+explicitly enumerated dangling images (7.8 GB each, created 2026-10-29, no
+tags, no container or state reference) were removed with podman image rm,
+never a prune: bavail 2206 -> 16585 MiB. Post-check: 62 containers / 55
+running unchanged, all 62 container ImageIDs still resolvable under a
+normalized comparison, state.json deployments 3785, healthz 200. HONEST
+NEGATIVE: the reclaim script printed RESULT=RECLAIM_REFUSED because two of
+its own post-checks were mis-specified (state.json grows continuously on a
+live node, and `podman images --all` intermediate-layer IDs shift when a
+parent is deleted). The removal itself succeeded (rc=0, two Deleted lines)
+and was independently witnessed; no rollback was needed or performed.
+Provisioned, then restarted by MainPID 3154848 -> 1971937:
+boot_probe_passed=1, health 200, verify-firewall --lock-held rc=0.
+
+All three new declarations are byte-identical (2663 bytes, sha prefix
+5174cd0f6f425d71), with the 20-IP fleet set and dash-form policy-id
+sha256-39c7f2524ec5...; verifier 15164 bytes, lock 0600 root:root, builder
+image present, nft tables inet hive_build_executor and bridge
+hive_build_executor_bridge. The role's 50-probe.yml passed on each host:
+all six forbidden HTTP attempts timed out (exit 28), exact deny-counter
+deltas, real TLS-verified public registry HTTPS through gateway DNS, and a
+nested brokered Buildah producing a real OCI archive. Two-vantage mesh
+witness from fc-virginia and fc-phoenix: fc-orlando, fc-virginia,
+fc-virginia-3, fc-phoenix, fc-sanjose-7, fc-sanjose all be=1.
+
+COLD-START WAVE after the chain-head restart, measured not assumed: the
+boot guard reaped 33 previous-boot cells (hive_backend::reap_orphaned_cells
+with the load-bearing KillMode=process), and request traffic re-launched
+them. In 15 minutes, 137 litebox cold-start stages covered 137 DISTINCT
+dpl-dpl- images with zero repeats, so this is one-pass reconciliation, not
+a loop. Failures are 80 "caller gave up before the cold start finished"
+timeouts under load 147-232 on 128 CPUs, plus pre-existing tenant app
+errors (missing required env, Keycloak JDBC EOF). Zero ENOSPC, zero disk
+floor refusal, zero CAPACITY_EXHAUSTED; df stayed flat near 14.7 GB, memory
+486 GB available, healthz 200, verifier rc=0 throughout. Historical
+baseline was 1-6 cold starts/hour; this hour had 145.
+
+SCOPE: macOS LAN peers stay backend=mock on Darwin with
+build_isolation_protocol=None by design; the host build lane runs there and
+macOS Litebox is that platform's isolation capability. They are not in
+scope for a Linux BuildExecutor declaration. HELD, operator-gated one-way
+doors, unchanged: the two-binary DevHub roll to ONE reviewed base, and the
+whole-region AAA failover drill. No push, no binary roll, no DNS write, no
+inventory edit, no test files.
+
 ## 2026-12-01 - macOS Litebox conversion on four LAN peers with the scoped sudoers.d grant
 
 At the operator's "proceed ... including sudoers.d grant". Four macOS LAN peers now
