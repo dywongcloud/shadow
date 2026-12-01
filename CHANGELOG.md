@@ -1,5 +1,74 @@
 # Changelog
 
+## 2026-12-01 - macOS Litebox conversion on four LAN peers with the scoped sudoers.d grant
+
+At the operator's "proceed ... including sudoers.d grant". Four macOS LAN peers now
+pass the probed macOS Litebox capability end-to-end, with a bounded live guest
+execution, and the fifth stays HELD with its cause below. No restart, no plist
+edit, no tenant state mutation, no roll, no push, no DNS write.
+
+WHAT THE CODE REQUIRES: MockBackend::new builds LiteboxMacosConfig::default() at
+boot; with no HIVE_LITEBOX_MACOS_RUNNER_BIN it resolves to the DEFAULT path
+/usr/local/bin/litebox-runner-macos. is_supported() then checks that path's
+existence per launch and available() performs a real "sudo -n <runner> --help"
+round trip. start_function_litebox_macos reads HIVE_LITEBOX_MACOS_ROOTFS, else
+self.cfg.root/litebox-macos-rootfs.tar, where cfg.root is TMPDIR/hive-cloud-cells.
+So installing the exact reviewed runner at the default path, installing a scoped
+NOPASSWD sudoers.d grant for the daemon's OWN uid, and linking the reviewed
+rootfs into the cell root makes capability live with no restart. HIVE_LITEBOX_VERIFIED
+stays UNSET on Darwin: it selects the Linux backend, which is not available there.
+
+CONVERTED (all four RESULT=PASS): fc-lax3 192.168.1.46 (weave1), shadw1
+192.168.1.82 (dylan), shadw2 192.168.1.89 (dylan), shadw4 192.168.1.5 (shadw).
+On fc-lax3 and shadw1 the runner was absent and the grant was absent or scoped to
+a home-path binary the daemon does not use; both now have runner sha
+efa919f8e640ad91a3def793a50c104b7582d512b9bf23242932457447bb059f at the default
+path (root:wheel 0755), plus /etc/sudoers.d/hive-litebox-macos-default
+(root:wheel 0440) scoped to the daemon's own uid and to exactly the four command
+shapes litebox_macos.rs executes: the runner with any args, ifconfig utun[0-9]*
+up, ifconfig utun[0-9]* destroy, pkill -9 -f on the runner basename. shadw2 and
+shadw4 already had a home-path runner and a working grant; the same script
+verified their SHA and added the rootfs links, leaving their plist untouched.
+Every grant was validated with visudo -cf before install, visudo -c after, and
+sudo -n -l -U <uid> had to list the effective runner path.
+
+LIVE WITNESS (bounded, automatic teardown, on ALL four peers): one throwaway
+utun187 held open by a shell-builtin read; guest ran /bin/sh -c 'printf
+SH_OK_LIVE_DRILL; read HOLD' inside the reviewed rootfs with the exact -Z /
+--tun-device-name / --guest-ip / --gateway-ip / --initial-files / --env shape of
+start(). Each peer returned RESULT=PASS: tun_up=True, ifconfig assigned
+10.99.99.1 --> 10.99.99.2 netmask 0xfffffffc, stdout=SH_OK_LIVE_DRILL, exit=0.
+Teardown on each: pkill, ifconfig destroy, utun_gone=1 and drill artifacts
+removed. A first draft drill omitted --env and exited 11 (SIGSEGV) on fc-lax3;
+the env-faithful reruns on fc-lax3 AND on the pre-existing shadw4 both passed,
+so that negative was the invocation, not the install. A held-open variant using
+the rootfs' absent sleep applet returned 126; replaced by the builtin read.
+
+FINAL STATE on all four: healthz=200, effective runner SHA matches, rootfs SHA
+51cf182a3cb03fe7520bf5de2e95a25fbefe3fe6c7214efe49cda41efba212ce, sudo -n help
+exit 0, HIVE_LITEBOX_VERIFIED unset, no leftover TUN, drill artifacts cleaned.
+From fc-virginia 43.166.206.175 after the changes, /v1/nodes still reported all
+11 nodes healthy=True with fresh last_seen_ms, including all five macOS peers
+with public_ip=None and Relay addresses: the conversion did not break resolution.
+
+HELD once, with cause: fc-lax 192.168.1.81 is down (tcp22=0, key and password
+auth both produce nothing); it is the world-scoped one-way door already recorded
+on 2026-11-28 ("ICMP/ARP alive, SSH times out, zero TCP listeners across 35
+ports"). It needs physical/network access. The three Linux Litebox hosts
+(fc-sanjose, fc-sanjose-7, fc-phoenix) still have NO /var/lib/hive/
+build-executor.json and advertise build_isolation_protocol=None; loading that
+contract is the sanctioned ansible/playbooks/nw-build-executor.yml roll, which
+needs a NEW reviewed base digest (never invent one), .vault_pass, audit-secret-
+keys.sh pre-roll check, disk headroom, and the operator's word for a roll. That
+is a separate one-way door, not part of this macOS conversion. The three
+Firecracker hosts are REAL microVMs and must never be downgraded to Litebox.
+
+Evidence bundle id=macos-litebox-conversion-20261201
+sha256=d44b8edb8c03f57d86ced27393d52b0f5cb428f4e79a2ded93399c0357c3539c
+utc=2026-12-01T07:54:34Z. Scripts: /private/tmp/macos-litebox-convert.sh,
+macos-litebox-live-drill4.py, macos-litebox-live-drill-sh.sh,
+macos-litebox-final.sh. No test files. Commit local only.
+
 ## 2026-12-01 - macOS Litebox lane, relay-only peer resolution, and the HTTP-first gateway gate
 
 At the operator's correction that macOS nodes must run macOS Litebox and that a
