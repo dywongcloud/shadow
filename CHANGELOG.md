@@ -86,7 +86,12 @@ timeouts under load 147-232 on 128 CPUs, plus pre-existing tenant app
 errors (missing required env, Keycloak JDBC EOF). Zero ENOSPC, zero disk
 floor refusal, zero CAPACITY_EXHAUSTED; df stayed flat near 14.7 GB, memory
 486 GB available, healthz 200, verifier rc=0 throughout. Historical
-baseline was 1-6 cold starts/hour; this hour had 145.
+baseline was 1-6 cold starts/hour; this hour had 145. The wave PLATEAUED:
+cell count peaked at 319 then fell 319 -> 315 -> 310, running held at 291,
+and the cold-start rate fell 18.2/min (first five minutes) -> 4.4/min (last
+five). A final two-vantage mesh witness at 12:45 UTC still reports all six
+Linux hosts be=1. Load reached 375 on 128 CPUs but memory stayed above
+437 GB available; the node never stopped answering healthz.
 
 SCOPE: macOS LAN peers stay backend=mock on Darwin with
 build_isolation_protocol=None by design; the host build lane runs there and
