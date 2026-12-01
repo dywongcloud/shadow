@@ -1,5 +1,90 @@
 # Changelog
 
+## 2026-12-01 - Edge.js (edgejs.org) substrate research: NOT a viable universal primary runtime
+
+Research at the operator's request: is Edge.js a viable substrate and PRIMARY
+runtime for arbitrary Node.js/Bun/other apps, universal across EVERY tenant
+workload, with no app reconfiguration or recompilation, where we would take
+any arbitrary deployment and make it run in the Edge.js WASM sandbox?
+VERDICT: NO. Full evidence in docs/edgejs-substrate-verdict.md. Evidence bundle
+id=edgejs-substrate-research-20261201 sha256=982a1cd409c24fd08162f368a1ed6d2bddfab6134c20e5bf569fa812e0161b80
+utc=2026-12-01T02:51:18Z. Research and bounded local live execution only: no
+code change, roll, push, deploy, DNS write, persistent host edit or tenant state
+mutation.
+
+WHAT IT IS: github.com/wasmerio/edgejs (Wasmer), MIT, created 2026-03-01,
+pushed 2026-11-21, 853 stars, 33 open issues, ZERO GitHub releases, VERSION.txt
+0.2.5, nightlies only. A Node-API-centred Node-compatible runtime with V8/JSC
+and a QuickJS WASIX package; sandboxing is opt-in via --safe. Roadmap issue #8
+calls 0.x "Production Readiness" (still a target, including "Fully Audited
+security" and "used in production successfully by at least one provider"); the
+site says alpha, production-ready at 1.0.
+
+THREE INDEPENDENT HARD FAILURES. (1) Not universal: our contract has six runtime
+classes (crates/hive-core/src/proto.rs:145-192 Node, Bun, Python, Container,
+Wasmer, Command); Python stdlib servers, OCI/microVM workloads, native Rust ELF
+binaries and real WASIX .wasm modules cannot be served by a JS-only runtime.
+(2) Zero-reconfiguration is false: the WASM sandbox needs a WEBc package,
+mounts, an env allowlist, guest path rewriting and a symlinked
+node_modules/.bin/node (upstream scripts/edge-wasix-framework-runner.sh:74-169).
+Live: in the WASM guest process.env.PORT is undefined and cwd=/home while native
+edge sees PORT=4311 and the real cwd; a host script path is not visible without
+an explicit mount. (3) App compatibility is smaller than "every app": unchanged
+examples/bun-basic-api/server.js gives "ReferenceError: Bun is not defined"
+(live), and our examples use Bun.serve, Bun.sleep, Bun.version,
+process.versions.bun; a real .node addon gives "dlfcn unsupported on WASIX"
+(live), upstream issue #113 disables process.dlopen on the native binary too for
+WASIX parity, and our UI depends on sharp, @next/swc, @cbor-extract and
+fsevents .node binaries. crates/hive-cloud/src/browser_artifacts.rs:88-110
+already records this class as unimplementable in a non-native substrate.
+
+LIVE WITNESSES (edge 0.2.5-v8-nightly v24.13.2-pre, wasmer 7.2.1, node v24.15.0;
+archive unpacked into its own directory, probes in a separate directory):
+edge --version v24.13.2-pre; sharp loads on NATIVE edge (vips 8.18.6);
+typeof Bun = undefined in native AND WASM; --safe default fails "Unable to find
+wasmer/edgejs@=0.2.5-g57af363 in the registry" (open issue #167 namespace
+mismatch); EDGE_WASMER_PACKAGE=wasmer/edgejs@=0.2.5 fails "unknown import
+napi_extension_wasmer_v0.unofficial_napi_configure_runtime";
+EDGE_WASMER_PACKAGE=wasmer/edgejs-quickjs@=0.2.5 DOES boot the WASM sandbox and
+run JS, so the WASM path exists but an arbitrary app does not cross into it
+unchanged; WASM guest http.createServer().listen(0) binds a socket (LISTEN=ok).
+
+UPSTREAM GAPS: Makefile declares 13 named WASIX_SKIP_* groups and 147 distinct
+skipped Node test names, CI sets FRAMEWORK_TEST_SKIP_SAFE=1, and open issue #75
+tracks skipped Node compatibility tests (HTTP/2, TLS, domain abort, keep-alive)
+- so the site's "passes 100% of the official Node.js reference test suite" is a
+gated subset, not the full WASM lane. Open WASIX issues: #166 stdio pipes no-op
+(breaks execSync/spawnSync/npm scripts), #115 cluster/fork, #181-188 Worker
+lifecycle, #184 fs.open flags, #189 NODE_COMPILE_CACHE stubbed, #190-191 error
+formatting. SECURITY-HOST-JS-NAPI.md says host-JS N-API mode "is not a security
+boundary", hardening deferred, and to use the embedded-engine package until an
+external security review is done; the root wasmer.toml publishes exactly that
+engine-free host-N-API package.
+
+INTEGRATION: making --safe primary needs a new Runtime variant, a new capability
+bit, and changes at every Runtime::resolve producer/consumer - a roll needing the
+operator's word. crates/hive-cloud/src/resources.rs:29-45,125-165 probes and
+advertises capability (None = NOT CAPABLE); crates/hive-cloud/src/schedule.rs:128-140
+gates placement; every backend calls env_clear() and AGENTS.md forbids tenant env
+inheritance because the node env holds HIVE_SECRET_KEY, HIVE_JWT_SECRET and
+HIVE_INTERNAL_TOKEN. AGENTS.md also states Litebox is NOT Firecracker/gVisor
+isolation; swapping it for a JS-engine sandbox its own doc calls "not a security
+boundary" is a security decision, not a runtime swap.
+
+ADVERSARIAL WORKFLOW wf_47295632-730 is PARTIAL: 3 lenses + 2 refuters launched,
+2 lenses returned, both supports_viable=false (workload-classes: 11 evidence
+items / 6 blockers; integration-axioms: 11 evidence items / 9 blockers, citing
+docs/laboon-substrate.md:140-152,159-210); the third lens and both refuters had
+not returned when committed. NO synthesis verdict is claimed; this verdict stands
+on the live witnesses and upstream source quoted here.
+
+NARROW ROLE (not primary): a secondary opt-in runtime for a reviewed subset of
+pure-JS Node apps with no native addons, no Bun globals, no piped-stdio or
+cluster/worker dependence, once 1.0 lands, the security exit criteria are met,
+and a compatibility matrix over OUR workload classes exists. Also worth trying as
+a drop-in node CLI in the BUILD lane (native mode), not as a serving substrate.
+No test files. Commit LOCAL ONLY; no push.
+
 ## 2026-12-01 - AAA finish line: one shared-primitive fix, adversarial verification, and a NEGATIVE fleet drill witness
 
 Task at the operator's request: get across the AAA finish line end to end, and make
