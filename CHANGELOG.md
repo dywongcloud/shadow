@@ -1,5 +1,62 @@
 # Changelog
 
+## 2026-12-01 - build-speed adversarial swarm: no admissible speedup
+
+At the operator's "hyper optimize and improve the speed of our build/deployment
+system ... get to the bottom of this and fix it". A bounded low-effort
+adversarial gm workflow (`wf_0aebf7f0-95b`) ran three derive lenses against
+the live code. RESULT: all three independently reported
+`NO_MEASURED_BASELINE`, so under "measurement gates optimization claims" ZERO
+speedup claims are admissible. The run was stopped before synthesis: with no
+measurement, every refuter must refute, and spending a further six refute
+agents on a determined verdict would only burn tokens. 1 of 6 refute votes had
+returned (`refuted=true`). No source change came from this swarm.
+
+WHAT THE LENSES ESTABLISHED, with file:line measurements:
+
+* Deployment/cold-start: one multi-region git deploy repeats the full
+  reseal -> seal -> deliver sequence once per serving node (`git.rs:4339`
+  reseal, `:4380` seal, `:4404` deliver, `:4973` fanout_remote, `:5374`
+  `no_fanout=true`). The opt-in immutable-generation lane that would transfer
+  ONE sealed package is default OFF. Measured costs are archive sizes, not
+  wall time: about 330 MiB per re-archive (`CHANGELOG.md:1637`), 113 archives
+  = 36.8 GiB onto 5.3 GiB free (`:1638-1639`), 190 cold starts/23 min at
+  18.2/min -> 4.4/min (`docs/PENDING_VALIDATION.md:13`). ONE shared primitive
+  for the repeated per-cold-start archive work is
+  `LiteboxBackend::ensure_combined_tar_locked` (`litebox.rs:1918`, sole caller
+  `start_function` at `:4931`); `gc_artifacts_locked` aborts its whole pass on
+  one stale ref, which pinned 300 orphan runtimes / 109552 MB until the
+  guarded manual reclaim.
+* Framework/runtime: the named tips are LARGELY ALREADY PRESENT, so no heavy
+  dependency is warranted. 0 direct `swc` references across
+  `fluid-build/src` and `scripts/`: Next.js is invoked as `next build`
+  (`framework.rs:108-109`) and owns the compiler choice. Per-route splitting
+  exists but is flag-gated (`git.rs:7552` `SHADOW_NEXT_PER_ROUTE`, one caller
+  at `:7558`) and serving still uses `next start`. ISR reads
+  `initialRevalidateSeconds` at `per_route.rs:161` and classifies ISR at `:215`;
+  cache hooks are at `hive-cell-agent/src/main.rs:2081,2097`; bounded
+  speculative prewarm is 4 max inflight (`prewarm.rs:34`). 0 measured
+  build-cache-hit lines anywhere in CHANGELOG.md (7 `build.?cache` mentions).
+  The default `GET /v1/gitops/projects?view=summary` must stay byte-identical
+  (`AGENTS.md:155`, `admin.rs:7956`, `ui/lib/projects.ts:47`), and
+  `check-contract-bindings.py --check` is a hard CI gate
+  (`rust-ci.yml:65`, `release-npm-cli.yml:55`): PASS bindings=34 layers=4
+  gates=35 fail_open=4 secrets_clean=1.
+* Build lane: `BuildStepResult.elapsed` is produced at
+  `build_executor.rs:2765` but was never surfaced, so there is NO cold build /
+  warm build / one-file edit-to-test / per-step wall-time baseline.
+
+CONSEQUENCE: the ONE admissible action was to add measurement, not a speedup.
+That is the preceding `measure per-step build wall time` commit, witnessed
+live on the real binary. `attachDatabasePool` native support is also committed
+this session with its own six-case live Node witness. No SWC/Nx/pnpm
+substitution, no per-route flag flip, no fanout parallelization, no
+`HIVE_IMMUTABLE_GENERATION_FANOUT=1`: each is an unmeasured optimization claim
+or a production change needing a rolled binary and a fresh operator word.
+Claiming "hyper optimized" from a local receipt with no baseline would be a
+false claim. Held for that word: whole-region failover drill, shared-primitive
+roll, the DevHub roll, and any fleet-wide speedup measurement.
+
 ## 2026-12-01 - measured per-step build-time baseline
 
 At the operator's "builds and deployments are extremely slow ... get to the
