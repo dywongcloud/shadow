@@ -422,6 +422,7 @@ async fn relocate_one(
     });
 
     let req = fluid_core::GitDeployRequest {
+        admission_email: None,
         repo_url: row.git.repo_url.clone(),
         branch: Some(row.git.branch.clone()).filter(|b| !b.is_empty()),
         commit: Some(row.git.commit.clone()),

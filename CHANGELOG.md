@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-02 - admission email survives placement fanout
+
+A personal-tenant deploy placed on fc-shadow-arm failed its own
+HIVE_NODE_VISIBLE_TO guard because the coordinator relayed it as a
+mesh-internal build and the verified Claims.email was dropped before the
+target built its scheduling principal. The allowlist itself was correct;
+its email entry could not match with an empty admission email, and its lone
+tenant entry did not match personal. GitDeployRequest now carries a
+server-derived admission_email across fanout. The external route clears any
+client-supplied value, internal mesh deploys preserve the coordinator value,
+and start_named_deploy derives the value from authenticated claims only when
+one is not already present. No push, no roll, no DNS write, no persistent
+/etc edit. No test files.
+
 ## 2026-12-01 - fc-shadow-arm email gate rolled and witnessed
 
 At the operator word the new node stays in the mesh but is visible and

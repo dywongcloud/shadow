@@ -2647,6 +2647,7 @@ fn clear_internal_orchestration_fields(req: &mut fluid_core::GitDeployRequest) {
     req.project_incarnation = None;
     req.no_fanout = false;
     req.fanout_secondary = false;
+    req.admission_email = None;
 }
 
 fn mesh_deploy_authority(claims: Option<&crate::auth::Claims>) -> bool {
@@ -2711,7 +2712,15 @@ pub(crate) async fn start_named_deploy(
     expected_incarnation: Option<fluid_core::ProjectIncarnation>,
     claims: Option<&crate::auth::Claims>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let admission_email = claims.map(|c| c.email.clone());
+    let admission_email = req
+        .admission_email
+        .take()
+        .or_else(|| {
+            claims
+                .map(|c| c.email.clone())
+                .filter(|email| !email.trim().is_empty())
+        });
+    req.admission_email = admission_email.clone();
     let t = t.to_string();
     let requested = req.project.clone().unwrap_or_default();
     let carries_canonical_name = req.no_fanout;
@@ -2952,6 +2961,7 @@ pub(crate) async fn deploy_zip(
     let redeploy = meta.redeploy.unwrap_or(false) && names_own_project();
     let req = fluid_core::GitDeployRequest {
         source_deployment_ids: Vec::new(),
+        admission_email: None,
         repo_url: format!("upload://{filename}"),
         branch: None,
         commit: None,
@@ -3042,6 +3052,7 @@ pub(crate) async fn deploy_image(
     let t = tenant(&c, &headers, claims.as_ref().map(|e| &e.0));
     let req = fluid_core::GitDeployRequest {
         source_deployment_ids: Vec::new(),
+        admission_email: None,
         repo_url: format!("image://{image}"),
         branch: None,
         commit: None,
@@ -7770,6 +7781,7 @@ fn redeploy_request(
 ) -> fluid_core::GitDeployRequest {
     fluid_core::GitDeployRequest {
         source_deployment_ids,
+        admission_email: None,
         repo_url: src.repo_url.clone(),
         branch: Some(src.branch.clone()).filter(|b| !b.is_empty()),
         commit: None,
@@ -8341,6 +8353,7 @@ async fn git_webhook(
         let root_dir = Some(c.projects.root_dir_of(&project)).filter(|s| !s.is_empty());
         let req = fluid_core::GitDeployRequest {
             source_deployment_ids: Vec::new(),
+            admission_email: None,
             repo_url: git.repo_url.clone(),
             branch: Some(deploy_branch).filter(|b| !b.is_empty()),
             commit: Some(commit.clone()).filter(|s| !s.is_empty()),

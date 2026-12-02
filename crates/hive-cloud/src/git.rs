@@ -11763,6 +11763,7 @@ async fn git_poll_one(cloud: &Arc<CloudState>, project: String) -> GitPollOutcom
     let root_dir = Some(cloud.projects.root_dir_of(&project)).filter(|s| !s.is_empty());
     let req = GitDeployRequest {
         source_deployment_ids: Vec::new(),
+        admission_email: None,
         repo_url: src.repo_url.clone(),
         branch: Some(branch.clone()).filter(|b| !b.is_empty()),
         commit: Some(head.clone()),

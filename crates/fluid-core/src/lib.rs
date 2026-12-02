@@ -3572,6 +3572,12 @@ pub struct GitDeployRequest {
     /// `GitSource.commit`; empty means no proven upload lineage and must fail closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_deployment_ids: Vec<String>,
+    /// Verified human email carried across server-side placement fanout. This is NOT a client
+    /// authority: the external route clears it before `start_named_deploy` derives it from the
+    /// authenticated claims, and an internal mesh deploy preserves the coordinator-set value so a
+    /// restricted target can still ask the same node-visibility predicate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_email: Option<String>,
 }
 fn default_prod() -> bool {
     true
