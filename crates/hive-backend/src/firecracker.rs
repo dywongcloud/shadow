@@ -1775,7 +1775,7 @@ fn sync_parent_blocking(path: &std::path::Path) -> anyhow::Result<()> {
 #[async_trait]
 impl CellBackend for FirecrackerBackend {
     fn name(&self) -> &'static str {
-        "firecracker"
+        hive_core::backend_kind::FIRECRACKER
     }
 
     fn requires_runtime_artifact_authorization(&self) -> bool {

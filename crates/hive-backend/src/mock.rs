@@ -125,6 +125,11 @@ fn save_runtime_artifact_receipts(
 
 pub struct MockBackend {
     cfg: MockConfig,
+    /// Identity advertised on the mesh and through `CellBackend::name`. Boot-probed:
+    /// a macOS node whose native Litebox Tier-2 grant passed advertises
+    /// `litebox-macos`; every other `MockBackend` stays `mock`. Never set from a
+    /// request, never read from gossip.
+    advertised_name: &'static str,
     /// Exact immutable application bytes authorized for each platform image id.
     runtime_artifacts: Arc<std::sync::Mutex<HashMap<String, MockRuntimeArtifactReceipt>>>,
     /// Long-lived function processes, keyed by cell, killed on terminate.
@@ -153,6 +158,7 @@ impl MockBackend {
         }
         MockBackend {
             cfg,
+            advertised_name: hive_core::backend_kind::MOCK,
             runtime_artifacts: Arc::new(std::sync::Mutex::new(restored)),
             funcs: Arc::new(AsyncMutex::new(HashMap::new())),
             tunnels: Arc::new(AsyncMutex::new(HashMap::new())),
@@ -162,6 +168,15 @@ impl MockBackend {
             litebox_macos_net: Arc::new(crate::litebox_macos::NetAllocator::new()),
             litebox_macos_cells: Arc::new(AsyncMutex::new(HashMap::new())),
         }
+    }
+
+    /// Override the advertised identity. `hive-cloud`'s boot path calls this
+    /// once, only after `litebox_macos::available()` proves the sudo grant and
+    /// `cfg!(target_os = "macos")`. No request-path setter exists, so a tenant
+    /// cannot turn a `mock` node into an advertised Litebox node.
+    pub fn with_advertised_name(mut self, name: &'static str) -> Self {
+        self.advertised_name = name;
+        self
     }
 }
 
@@ -287,7 +302,7 @@ fn sys_log(sink: &LogSink, line: impl Into<String>) {
 #[async_trait]
 impl CellBackend for MockBackend {
     fn name(&self) -> &'static str {
-        "mock"
+        self.advertised_name
     }
 
     fn requires_runtime_artifact_authorization(&self) -> bool {

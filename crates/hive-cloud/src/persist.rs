@@ -907,8 +907,8 @@ pub fn restore(cloud: &Arc<CloudState>, snap: PlatformSnapshot) {
             .functions
             .iter()
             .any(|f| f.runtime == "container");
-        let fc_image_backed =
-            cloud.gw.backend_name() == "firecracker" && rec.manifest.image.is_some();
+        let fc_image_backed = cloud.gw.backend_name() == hive_core::backend_kind::FIRECRACKER
+            && rec.manifest.image.is_some();
         let serves_without_host_root = is_container || fc_image_backed;
         if serves_without_host_root || std::path::Path::new(&rec.root).exists() {
             crate::raw_ports::adopt_record(&rec);

@@ -474,10 +474,10 @@ impl StoreLanes {
     }
 }
 
-/// Whether this node pulls LARGE stores at all. A laptop-class node (one running the mock cell
-/// backend: every macOS node and every dev node behind a home NAT) is never a public ingress and
-/// serves no tenant traffic, so it has no use for the multi-megabyte billing, incidents and audit
-/// snapshots, and several of them behind one residential NAT can eat the owner's capped public
+/// Whether this node pulls LARGE stores at all. A laptop-class node (one running a mock-like cell
+/// backend, `mock` or `litebox-macos`: every macOS node and every dev node behind a home NAT) is
+/// never a public ingress and serves no tenant traffic, so it has no use for the multi-megabyte
+/// billing, incidents and audit snapshots, and several of them behind one residential NAT can eat the owner's capped public
 /// egress and slow every cloud follower's pull of the same stores; it still receives every small
 /// store through the batch. Deciding here, at the one place the lane decides to pull, fixes every
 /// such node at once. `HIVE_STORE_SYNC_LARGE=1` forces the lane on (a mock node that must hold
@@ -493,7 +493,7 @@ fn pulls_large_stores(cloud: &CloudState) -> bool {
         .nodes()
         .iter()
         .find(|n| n.is_self)
-        .is_some_and(|n| n.backend == "mock");
+        .is_some_and(|n| hive_core::backend_kind::is_mock_like(&n.backend));
     !mock
 }
 

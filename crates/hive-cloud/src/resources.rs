@@ -63,6 +63,11 @@ enum RuntimeCapabilityBackend {
         bun_marker: std::path::PathBuf,
     },
     Litebox(std::sync::Arc<hive_backend::litebox::LiteboxBackend>),
+    /// Native macOS Litebox: Node functions exec inside the Seatbelt guest
+    /// rootfs, builds and every other runtime on the bare host. Holds the exact
+    /// config whose Tier-2 grant was proved at boot so `detect()` can withdraw
+    /// capability when that runner disappears.
+    LiteboxMacos(hive_backend::litebox_macos::LiteboxMacosConfig),
     Mock,
 }
 
@@ -97,6 +102,20 @@ impl RuntimeCapabilitySource {
     pub fn litebox(backend: std::sync::Arc<hive_backend::litebox::LiteboxBackend>) -> Self {
         Self {
             backend: RuntimeCapabilityBackend::Litebox(backend),
+        }
+    }
+
+    /// Capability source for a node whose native macOS Litebox grant was proved
+    /// at boot. Probes against the filesystem each cell actually execs against:
+    /// Node functions inside the Seatbelt guest rootfs (Node+npm only), while
+    /// every other runtime and every BUILD falls back to the bare host PATH.
+    /// `runtime_artifact_protocol` stays `None` because macOS Litebox uses
+    /// `MockBackend`'s receipt sidecar, not `LiteboxBackend`'s sealed protocol.
+    /// `is_supported` is re-checked on each `detect`, so a runner removed after
+    /// boot withdraws capability instead of leaving a stale advertisement.
+    pub fn litebox_macos(cfg: hive_backend::litebox_macos::LiteboxMacosConfig) -> Self {
+        Self {
+            backend: RuntimeCapabilityBackend::LiteboxMacos(cfg),
         }
     }
 
@@ -165,6 +184,32 @@ impl RuntimeCapabilitySource {
                 runtime_artifact_protocol: None,
                 build_toolchains: None,
             },
+            RuntimeCapabilityBackend::LiteboxMacos(cfg)
+                if hive_backend::litebox_macos::is_supported(cfg) =>
+            {
+                // Node functions enter the guest; Wasmer/Bun are NOT eligible
+                // and fall back to the bare host PATH, so those capabilities
+                // must be probed on that filesystem, exactly as `Mock` does.
+                // Never answer `true` for a runtime the guest cannot serve.
+                RuntimeCapabilities {
+                    wasm_runtime: Some(which_on_path("wasmer").is_some()),
+                    bun_runtime: Some(which_on_path("bun").is_some()),
+                    runtime_artifact_protocol: None,
+                    build_toolchains: Some(detect_host_build_toolchains()),
+                }
+            }
+            RuntimeCapabilityBackend::LiteboxMacos(_) => {
+                tracing::warn!(
+                    code = hive_core::fault::NODE_RUNTIME_MISSING,
+                    "runtime capabilities withdrawn: the macOS Litebox runner proved at boot is no longer present"
+                );
+                RuntimeCapabilities {
+                    wasm_runtime: Some(false),
+                    bun_runtime: Some(false),
+                    runtime_artifact_protocol: None,
+                    build_toolchains: None,
+                }
+            }
             RuntimeCapabilityBackend::Mock => RuntimeCapabilities {
                 wasm_runtime: Some(which_on_path("wasmer").is_some()),
                 bun_runtime: Some(which_on_path("bun").is_some()),

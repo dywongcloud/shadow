@@ -324,7 +324,7 @@ mod tests {
             oom_restarts_24h: 0,
             unclean_restarts_24h: 0,
             last_oom_ms: None,
-            backend: "mock".into(),
+            backend: hive_core::backend_kind::MOCK.into(),
             provider: None,
             private_addr: None,
         }

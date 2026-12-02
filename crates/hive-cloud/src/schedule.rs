@@ -1,9 +1,9 @@
 //! Placement scheduler: which node(s) host a deployment, from the project's regions plus live mesh
 //! state.
 //!
-//! An eligible node is healthy, runs an isolation backend (Firecracker, or Litebox while it
-//! advertises the current runtime-artifact protocol; Mock is never treated as isolated) and meets
-//! `MEM_FLOOR_MB`. Explicit regions yield one target per region; no regions yields the capable node
+//! An eligible node is healthy, runs an isolation backend (Firecracker, or Linux Litebox while it
+//! advertises the current runtime-artifact protocol; Mock and macOS Litebox are never treated as
+//! isolated, but stay schedulable as honest host-shell nodes) and meets `MEM_FLOOR_MB`. Explicit regions yield one target per region; no regions yields the capable node
 //! nearest the coordinator, the coordinator itself winning when it qualifies. An empty result means
 //! no target was chosen: the caller hosts locally, except where a hard capability need (GPU,
 //! Wasmer, a repository build) makes it refuse the deploy.
@@ -31,8 +31,12 @@ pub struct Target {
 }
 
 fn eligible(n: &NodeInfo) -> bool {
-    let isolated =
-        n.backend == "firecracker" || (n.backend == "litebox" && runtime_artifact_capable(n, true));
+    // `litebox-macos` is deliberately NOT an isolation backend: no public
+    // ingress, no guest exec lane, no hardware boundary. It stays schedulable
+    // only through the honest host-shell fallback below.
+    let isolated = n.backend == hive_core::backend_kind::FIRECRACKER
+        || (hive_core::backend_kind::linux_litebox(&n.backend)
+            && runtime_artifact_capable(n, true));
     n.healthy && isolated && n.mem_total_mb >= MEM_FLOOR_MB
 }
 
@@ -250,11 +254,12 @@ pub fn build_toolchain_rank(n: &NodeInfo, manager: Option<&str>) -> u8 {
 }
 
 fn host_exec_backend(n: &NodeInfo) -> bool {
-    matches!(n.backend.as_str(), "mock" | "litebox")
+    hive_core::backend_kind::builds_on_host(&n.backend)
 }
 
 /// Repository build commands need a node whose boot probe proved BuildExecutor v1, or a host-exec
-/// backend (mock/litebox) that builds on the host and never needed the microVM-era executor.
+/// backend (mock/litebox/litebox-macos) that builds on the host and never needed the microVM-era
+/// executor.
 pub fn build_isolation_capable(n: &NodeInfo, needed: bool) -> bool {
     !needed
         || n.build_isolation_protocol == Some(BUILD_EXECUTOR_PROTOCOL_V1)
@@ -332,13 +337,13 @@ fn reachable(cloud: &Arc<CloudState>, n: &NodeInfo) -> bool {
 }
 
 fn is_mock_backend(n: &NodeInfo) -> bool {
-    n.backend == "mock"
+    hive_core::backend_kind::is_mock_like(&n.backend)
 }
 
-/// Capability filter: the hard needs, the disk floor, then an eligible backend or a healthy Mock
-/// node (Mock builds and runs directly on the host, so it needs neither BuildExecutor nor the split
-/// runtime-artifact contract `eligible` enforces for Firecracker, and a region made only of mock
-/// nodes can still place any deployment). A container also needs a public address: it is served
+/// Capability filter: the hard needs, the disk floor, then an eligible backend or a healthy
+/// host-shell node (mock and litebox-macos build and run directly on the host, so they need
+/// neither BuildExecutor nor the split runtime-artifact contract `eligible` enforces for
+/// Firecracker, and a region made only of such nodes can still place any deployment). A container also needs a public address: it is served
 /// from the node's own host, never through the microVM guest network.
 fn capable(
     n: &NodeInfo,
@@ -710,7 +715,7 @@ fn placement_blocker(
             "no public address (a container is served from the node's own host)".to_string(),
         );
     }
-    if !eligible(n) && n.backend != "mock" {
+    if !eligible(n) && !hive_core::backend_kind::is_mock_like(&n.backend) {
         if n.mem_total_mb < MEM_FLOOR_MB {
             return Some(format!(
                 "below the {} MiB placement memory floor ({} MiB)",
@@ -718,7 +723,7 @@ fn placement_blocker(
             ));
         }
         return Some(format!(
-            "backend \"{}\" is neither an isolation backend nor a host-exec mock node",
+            "backend \"{}\" is neither an isolation backend nor an admitted host-shell node",
             n.backend
         ));
     }

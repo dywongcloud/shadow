@@ -4572,7 +4572,7 @@ fn build_shell_tar_blocking(
 #[async_trait]
 impl CellBackend for LiteboxBackend {
     fn name(&self) -> &'static str {
-        "litebox"
+        hive_core::backend_kind::LITEBOX
     }
 
     fn requires_runtime_artifact_authorization(&self) -> bool {

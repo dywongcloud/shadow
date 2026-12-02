@@ -3610,7 +3610,7 @@ async fn run_build(
             fluid_build::OutputDirectory::parse(output)?;
         }
     }
-    let host_exec_backend = matches!(cloud.gw.backend_name(), "mock" | "litebox");
+    let host_exec_backend = hive_core::backend_kind::builds_on_host(cloud.gw.backend_name());
     // The isolated executor copies the checkout into its volume AT begin(), before
     // produce_manifest runs. Stage the embedded shim and the platform-owned cargo config HERE so
     // the tar stream carries them; the host lane needs no such hoist but is byte-identical either

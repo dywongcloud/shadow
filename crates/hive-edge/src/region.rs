@@ -93,9 +93,11 @@ pub struct NodeInfo {
     /// back to the reservation estimate.
     #[serde(default)]
     pub gpu_free_mb: Option<u64>,
-    /// Isolation backend: "firecracker" (microVMs), "litebox" (userspace Linux ABI) or "mock"
-    /// (sandboxed processes); `schedule::eligible`/`capable` in hive-cloud decide which nodes
-    /// placement targets.
+    /// Isolation backend: "firecracker" (microVMs), "litebox" (userspace Linux ABI),
+    /// "litebox-macos" (native macOS guest, Node functions only) or "mock" (sandboxed
+    /// processes). Every gate resolves these through `hive_core::backend_kind`, never a
+    /// bare string comparison; `schedule::eligible`/`capable` in hive-cloud decide
+    /// which nodes placement targets.
     #[serde(default)]
     pub backend: String,
     /// GPUs present AND driver-visible (`detect_gpus`); `0` for GPU-less and pre-upgrade peers.

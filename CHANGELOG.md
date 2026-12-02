@@ -1,5 +1,54 @@
 # Changelog
 
+## 2026-12-01 - macOS peers advertise their native Litebox identity
+
+At the operator's "MacOS peers need to use litebox macos not mock/darwin". A
+macOS peer with a staged native runner and a scoped `sudo -n` grant was already
+executing Node functions inside the Seatbelt guest, but the mesh advertised
+`backend=mock`, so placement, store-sync, build and sandbox gates all saw a
+plain host-shell node. No roll, no push, no DNS write, no inventory edit, no
+test files; local commit only.
+
+ONE shared vocabulary, `hive_core::backend_kind`, now names the four identities
+and owns every gate that keys on them: `builds_on_host`, `is_mock_like`,
+`sandbox_exec_capable`, `linux_litebox`. `litebox-macos` is deliberately NOT
+Firecracker/gVisor isolation: it has `start_function` only, no guest exec lane,
+and builds stay on the bare host. It is `is_mock_like` (laptop-class, no LARGE
+store pulls, schedulable as a healthy host-shell node) but never `eligible` as
+an isolated backend. `sandbox_exec_capable` excludes it, so `/v1/sandbox` and
+`SandboxesPlatform::local_exec_capable` keep refusing on macOS. An unknown or
+empty identity opens NONE of the predicates (fail closed).
+
+BOOT PROBE, not an assumption: `HIVE_LITEBOX_VERIFIED` stays UNSET on Darwin
+because it selects the Linux LiteboxBackend, which does not exist there.
+`main` instead runs the native Tier-2 `sudo -n <runner> --help` round trip once
+at boot, gated on `cfg!(target_os = "macos")` and `!HIVE_FORCE_MOCK`, and only
+then advertises `litebox-macos`. A missing runner or grant stays honestly
+`mock`. `MockBackend` carries the boot-probed `&'static str` name, so
+`NodeInfo::backend` and `Gateway::backend_name()` can never disagree; there is
+no request-path setter. `RuntimeCapabilitySource::litebox_macos` re-checks
+`is_supported` on each 30 s `detect`, so a runner removed after boot withdraws
+capability with `NODE_RUNTIME_MISSING` instead of leaving a stale advertisement.
+
+`--litebox-macos-probe` reports the exact identity boot would choose plus
+Tier-1/Tier-2 results and the resolved gate values, and exits non-zero on a
+missing runner or grant so it composes into a pre-roll shell check.
+
+LIVE READ-ONLY WITNESS on the four reachable macOS LAN peers (fc-lax3, shadw1,
+shadw2, shadw4): FORCE_MOCK_IS_ONE=0, VERIFIED_IS_ONE=0, RUNNER_PRESENT=1,
+TIER2_RC=0 on every host, so the new boot path will flip their advertised
+identity on the next rolled binary. fc-lax 192.168.1.81 stays HELD (ssh
+timeout, physical/network access). The newer signed `--hvf` runner from
+https://github.com/dywongcloud/litebox was built and codesigned locally with
+`com.apple.security.hypervisor` + `allow-jit`; its `--unstable --hvf-boundary`
+diagnostic returned rc=0 with `vm_poisoned: false`. It is NOT staged on any
+peer: a roll is a production change needing the operator's word.
+
+HELD, code-level (needs a rolled binary): the identity flip itself is not
+witnessed on the RUNNING fleet binary until a roll. HELD, operator-gated:
+whole-region AAA failover drill, two-binary DevHub roll to ONE reviewed base.
+No test files. Local commit only, no push.
+
 ## 2026-12-01 - bounded guarded reclaim on fc-sanjose to 255 GB free
 
 At the operator's "proceed, free up space on san jose too i expect it to have

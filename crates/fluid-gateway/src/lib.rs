@@ -1061,7 +1061,8 @@ impl Gateway {
         Ok(info)
     }
 
-    /// Name of the active isolation backend ("mock" | "firecracker").
+    /// Name of the active isolation backend. See `hive_core::backend_kind` for the
+    /// one shared vocabulary: "mock" | "litebox-macos" | "litebox" | "firecracker".
     pub fn backend_name(&self) -> &'static str {
         self.fluid.backend_name()
     }

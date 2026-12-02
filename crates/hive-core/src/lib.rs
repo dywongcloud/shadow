@@ -5,6 +5,7 @@
 //! scope limits), shared by `hive-cloud` (the authoritative writer, via `deployment_ledger`) and
 //! `fluid-compute` (which cannot depend on `hive-cloud`: see `ExecutionObserver`).
 
+pub mod backend_kind;
 pub mod error;
 pub mod ids;
 pub mod integrity;

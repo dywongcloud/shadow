@@ -489,6 +489,15 @@ struct Args {
     /// itself. Non-zero exit on failure, so it composes into a shell check.
     #[arg(long = "litebox-probe")]
     litebox_probe: bool,
+    /// Operator diagnostic for the NATIVE macOS Litebox lane: report the exact
+    /// backend identity boot would advertise on this host, the Tier-1 runner
+    /// existence check and the Tier-2 `sudo -n` grant round trip. Never sets
+    /// HIVE_LITEBOX_VERIFIED (that selects the Linux backend, absent on
+    /// Darwin), never starts a node and touches no running service. Non-zero
+    /// exit when the runner is absent or the grant fails, so it composes into
+    /// a pre-roll shell check.
+    #[arg(long = "litebox-macos-probe")]
+    litebox_macos_probe: bool,
     /// Operator diagnostic (same family as `--dns-probe`): prove the
     /// network-swarm channel on TWO loopback-only iroh endpoints using the
     /// production `HIVE_ALPN` and hybrid PQ crypto provider. Binds no
@@ -769,6 +778,29 @@ async fn async_main() -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    if args.litebox_macos_probe {
+        let cfg = hive_backend::litebox_macos::LiteboxMacosConfig::default();
+        let tier1 = cfg!(target_os = "macos")
+            && hive_backend::litebox_macos::is_supported(&cfg);
+        let tier2 = hive_backend::litebox_macos::available(&cfg).await;
+        let identity = if tier1 && tier2 {
+            hive_core::backend_kind::LITEBOX_MACOS
+        } else {
+            hive_core::backend_kind::MOCK
+        };
+        println!("target_macos={}", cfg!(target_os = "macos"));
+        println!("tier1_runner_present={tier1}");
+        println!("tier2_sudo_grant={tier2}");
+        println!("advertised_backend={identity}");
+        println!("sandbox_exec_capable={}", hive_core::backend_kind::sandbox_exec_capable(identity));
+        println!("builds_on_host={}", hive_core::backend_kind::builds_on_host(identity));
+        println!("litebox-macos probe: {}", if tier1 && tier2 { "PASS" } else { "FAIL" });
+        if !tier1 || !tier2 {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     if args.litebox_probe {
         let be = hive_backend::litebox::LiteboxBackend::default();
         match be.smoke_test().await {
@@ -827,6 +859,16 @@ async fn async_main() -> anyhow::Result<()> {
     let sandbox_firecracker: Option<Arc<FirecrackerBackend>> =
         sandbox_fc_supported.then(|| firecracker.clone());
     let litebox_runtime_capabilities = resources::RuntimeCapabilitySource::litebox(litebox.clone());
+    // Native macOS Litebox is a DIFFERENT lane from the Linux LiteboxBackend
+    // above: HIVE_LITEBOX_VERIFIED stays UNSET on Darwin because it selects the
+    // Linux backend, which does not exist there. Prove the native runner and
+    // its scoped sudoers grant with a real Tier-2 `sudo -n` round trip at BOOT
+    // (never on the serving path), then advertise that identity. Capability is
+    // probed, never assumed: a missing runner or grant stays honestly `mock`.
+    let macos_litebox_cfg = hive_backend::litebox_macos::LiteboxMacosConfig::default();
+    let macos_litebox_live = cfg!(target_os = "macos")
+        && !firecracker_suppressed
+        && hive_backend::litebox_macos::available(&macos_litebox_cfg).await;
     let (backend, backend_name, runtime_capability_source): (
         Arc<dyn CellBackend>,
         &'static str,
@@ -842,23 +884,42 @@ async fn async_main() -> anyhow::Result<()> {
         );
         (litebox, "litebox", litebox_runtime_capabilities)
     } else {
-        if firecracker_suppressed && !litebox_verified {
+        let advertised = if macos_litebox_live {
+            hive_core::backend_kind::LITEBOX_MACOS
+        } else {
+            hive_core::backend_kind::MOCK
+        };
+        if macos_litebox_live {
+            tracing::warn!(
+                "isolation backend: Litebox on macOS (native userspace Linux ABI, Tier-2 sudo grant proved) \
+                 — Node functions run in the Seatbelt guest; builds and other runtimes stay on the bare \
+                 host. NOT a hardware isolation boundary and NOT the Linux LiteboxBackend; see \
+                 hive_backend::litebox_macos module doc for the full security posture."
+            );
+        } else if firecracker_suppressed && !litebox_verified {
             tracing::warn!("isolation backend: MockBackend (HIVE_FORCE_MOCK=1, no verified Litebox) — runtime is mocked for local development");
         } else if firecracker_suppressed {
             tracing::warn!("isolation backend: MockBackend (HIVE_FORCE_MOCK=1) — Litebox verified but its runner binary is missing on this host (Tier 1 check failed)");
         } else {
             tracing::warn!("isolation backend: MockBackend (sandboxed child process) — real microVMs need Linux + /dev/kvm; this is expected for local dev. ALL OTHER subsystems run for real.");
         }
-        (
-            Arc::new(MockBackend::new(MockConfig {
-                root: std::env::temp_dir().join("hive-cloud-cells"),
-                provision_latency: Duration::from_millis(200),
-                cache_root: std::env::temp_dir().join("hive-cloud-cache"),
-                receipts_dir: crate::persist::data_dir().join("runtime-artifacts-v1"),
-            })),
-            "mock",
-            resources::RuntimeCapabilitySource::mock(),
-        )
+        let mock = MockBackend::new(MockConfig {
+            root: std::env::temp_dir().join("hive-cloud-cells"),
+            provision_latency: Duration::from_millis(200),
+            cache_root: std::env::temp_dir().join("hive-cloud-cache"),
+            receipts_dir: crate::persist::data_dir().join("runtime-artifacts-v1"),
+        });
+        let backend: Arc<dyn CellBackend> = if macos_litebox_live {
+            Arc::new(mock.with_advertised_name(advertised))
+        } else {
+            Arc::new(mock)
+        };
+        let capabilities = if macos_litebox_live {
+            resources::RuntimeCapabilitySource::litebox_macos(macos_litebox_cfg.clone())
+        } else {
+            resources::RuntimeCapabilitySource::mock()
+        };
+        (backend, advertised, capabilities)
     };
     let backend_name = backend_name.to_string();
 

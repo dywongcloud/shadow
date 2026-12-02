@@ -5407,7 +5407,9 @@ async fn purge_project_resources(
     }
 
     for image in &inventory.images {
-        if !c.gw.image_is_referenced(image) && c.gw.backend_name() == "litebox" {
+        if !c.gw.image_is_referenced(image)
+            && hive_core::backend_kind::linux_litebox(c.gw.backend_name())
+        {
             residuals.push(ProjectCleanupResidual::new(
                 "litebox_image_reference",
                 image,
@@ -11807,8 +11809,11 @@ async fn sandbox(
     if t == ANON_TENANT {
         return Err((StatusCode::UNAUTHORIZED, "sign-in required".into()));
     }
-    let backend_runs_on_the_host_shell = c.gw.backend_name() == "mock";
-    if backend_runs_on_the_host_shell {
+    // Fail closed on anything without a real guest exec lane: `mock`,
+    // `litebox-macos` (start_function only), pre-upgrade empty strings and
+    // unknown identities. ONE shared predicate, never a bare name comparison,
+    // so adding an identity cannot silently open host-shell execution.
+    if !crate::sandboxes::sandbox_exec_capable(c.gw.backend_name()) {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
             "this node's isolation backend cannot run sandbox commands".into(),

@@ -322,12 +322,13 @@ impl SandboxError {
 /// THE capability predicate: can a node whose gossiped `NodeInfo::backend` is `backend` provision a
 /// sandbox cell AND execute commands / open a PTY inside it? One function serves the local "may I
 /// provision here" check and the remote candidate filter, so the two can never disagree.
-/// `firecracker` runs `hive-cell-agent`'s `Exec`/`KillExec`/`ExecPty` over vsock; `litebox` runs
-/// `LiteboxBackend::exec_command`/`kill_exec`/`exec_pty` against a host-spawned guest. `mock`,
-/// anything unknown and a pre-upgrade peer's empty string have no real isolation and are never a
-/// candidate.
+/// `firecracker` runs `hive-cell-agent`'s `Exec`/`KillExec`/`ExecPty` over vsock; Linux `litebox`
+/// runs `LiteboxBackend::exec_command`/`kill_exec`/`exec_pty` against a host-spawned guest. `mock`,
+/// `litebox-macos` (which has `start_function` only), anything unknown and a pre-upgrade peer's
+/// empty string have no guest exec lane and are never a candidate. Delegates to the ONE shared
+/// vocabulary in `hive_core::backend_kind`.
 pub fn sandbox_exec_capable(backend: &str) -> bool {
-    matches!(backend, "firecracker" | "litebox")
+    hive_core::backend_kind::sandbox_exec_capable(backend)
 }
 
 pub const RUNTIMES: &[&str] = &["node26", "node24", "node22", "python3.13"];
