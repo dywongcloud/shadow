@@ -19,6 +19,14 @@
 # this script's own rules explicitly permit them).
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH
 
+# Build a comma-separated nft set from space-separated tokens. Preserve each
+# dash-range token (for example 20000-29999) and drop duplicate elements: nft -f
+# rejects a set literal with the same element twice, which happened when one
+# Tailscale CGNAT address appeared in both PEERS and PRIVATE_PEERS.
+csv_unique() {
+  printf '%s\n' "$@" | awk 'NF && !seen[$0]++ { out = out (out ? "," : "") $0 } END { print out }'
+}
+
 # Every fleet node's public IP. NOT hand-copied -- regenerate this line via
 # `scripts/gen-hive-lockdown.sh`, which awk-derives it from
 # ansible/inventory/hosts.ini (the same source-of-truth pattern
@@ -62,8 +70,8 @@ if command -v nft >/dev/null 2>&1; then
   # Build the nft address-set literal FROM $PEERS at runtime (comma-joined)
   # instead of a second hardcoded list -- the iptables loop below and this
   # branch can no longer drift apart from each other, only $PEERS can go stale.
-  PEERS_NFT="$(echo "$PEERS" | tr ' ' ',')"
-  PORTS_NFT="$(echo "$LOCKED_PORTS" | tr ' :' ',-')"
+  PEERS_NFT="$(csv_unique $PEERS)"
+  PORTS_NFT="$(csv_unique $LOCKED_PORTS | tr ':' '-')"
   nft delete table inet hive_lockdown 2>/dev/null || true
   nft add table inet hive_lockdown
   nft 'add chain inet hive_lockdown input { type filter hook input priority -100 ; policy accept ; }'
@@ -159,14 +167,15 @@ if [ -f "$STRICT_FLAG" ]; then
   command -v nft >/dev/null 2>&1 || { echo "ERROR: strict lockdown requested ($STRICT_FLAG) but nft is not installed" >&2; exit 1; }
   WAN_IF="$(ip -o route show default | awk '{for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit }}')"
   [ -n "$WAN_IF" ] || { echo "ERROR: strict lockdown: no default-route interface found" >&2; exit 1; }
-  STRICT_PEERS="$(echo $PEERS $PRIVATE_PEERS | tr ' ' ',')"
+  STRICT_PEERS="$(csv_unique $PEERS $PRIVATE_PEERS)"
   # Empty when disabled; an empty heredoc line is harmless.
+  blocked_csv="$(csv_unique $BLOCKED_CIDRS)"
   BLOCKED_STRICT_RULE=""
-  if [ -n "$BLOCKED_CIDRS" ]; then
-    BLOCKED_STRICT_RULE="ip saddr { $(echo $BLOCKED_CIDRS | tr ' ' ',') } counter drop"
+  if [ -n "$blocked_csv" ]; then
+    BLOCKED_STRICT_RULE="ip saddr { $blocked_csv } counter drop"
   fi
-  TCP_PUBLIC="$(echo "$STRICT_PUBLIC_TCP" | tr ' :' ',-')"
-  UDP_PUBLIC="$(echo "$STRICT_PUBLIC_UDP" | tr ' :' ',-')"
+  TCP_PUBLIC="$(csv_unique $STRICT_PUBLIC_TCP | tr ':' '-')"
+  UDP_PUBLIC="$(csv_unique $STRICT_PUBLIC_UDP | tr ':' '-')"
   nft -f - <<NFT || { echo "ERROR: strict lockdown ruleset failed to load" >&2; exit 1; }
 table inet hive_strict {
   chain input {
