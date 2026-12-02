@@ -1329,7 +1329,8 @@ impl Drop for PlaceholderGuard {
 /// Starts a build and returns its id once its lifecycle reservations exist. `expected_incarnation`
 /// is authority passed separately by the authenticated fanout receiver; the identically-named
 /// request field is never trusted here. admission_email is the verified human email from that
-/// same authenticated mint, never a request field.
+/// same authenticated mint; it is written back onto the request so placement fanout clones
+/// cannot lose it and a client-supplied field cannot spoof it.
 pub async fn start_build(
     cloud: Arc<CloudState>,
     mut req: GitDeployRequest,
@@ -1338,6 +1339,10 @@ pub async fn start_build(
     admission_email: Option<String>,
 ) -> anyhow::Result<String> {
     validate_deploy_source(&req)?;
+    // ONE writer of the visibility email for every build. fanout_remote clones this
+    // request for each mesh target, so a redeploy or pinned-host deploy whose literal
+    // left the field None must still carry the coordinator's verified identity.
+    req.admission_email = admission_email.clone();
     let id = format!("dpl-{}", &Uuid::new_v4().simple().to_string()[..10]);
     let project = req
         .project
@@ -1969,8 +1974,12 @@ pub(crate) async fn redeploy_on_host(
     mut req: GitDeployRequest,
     host: crate::schedule::Target,
     expected_incarnation: Option<ProjectIncarnation>,
+    admission_email: Option<String>,
 ) -> anyhow::Result<String> {
     validate_deploy_source(&req)?;
+    // The pinned-host fanout clones this request; carry the same server-derived
+    // visibility identity that start_build binds on the ordinary build path.
+    req.admission_email = admission_email;
     drop_git_token_for_non_git_source(&mut req);
     let id = format!("dpl-{}", &Uuid::new_v4().simple().to_string()[..10]);
     req.project_incarnation = None;

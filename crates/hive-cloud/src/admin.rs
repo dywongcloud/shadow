@@ -7927,6 +7927,7 @@ async fn project_redeploy(
                         req,
                         t,
                         Some(incarnation),
+                        claims.as_ref().map(|e| e.0.email.clone()),
                     )
                     .await
                     .map_err(|error| (StatusCode::CONFLICT, format!("{error:#}")))?;

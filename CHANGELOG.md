@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-02 - admission email survives redeploy fanout
+
+The first fix bound the verified email at start_named_deploy, but redeploy
+and pinned-host redeploy call start_build directly with the email as a
+separate argument. fanout_remote clones the request, whose field stayed
+None, so a gated node still refused those builds. start_build is now the
+ONE writer of the visibility email for every build: it overwrites the
+request field with the server-derived value before any clone. The
+pinned-host redeploy receives the same claims-derived value. A
+client-supplied field cannot survive either path. No push, no roll, no DNS
+write, no persistent /etc edit. No test files.
+
 ## 2026-12-02 - admission email survives placement fanout
 
 A personal-tenant deploy placed on fc-shadow-arm failed its own
