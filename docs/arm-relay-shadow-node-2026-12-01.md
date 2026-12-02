@@ -99,3 +99,39 @@ falls back to MockBackend, which runs tenant commands on the HOST shell.
 
 `git diff --check` clean. No test files. No push, no roll, no DNS write, no
 tenant state mutation.
+
+## Operator input still required (never committed)
+
+`ansible/inventory/hosts.ini` is operator-owned and git-ignored; these lines are
+NOT part of the commit. A relay-only node needs its own group under
+`[platform:children]` (so `HIVE_NODE_ROSTER` and `hive_expected_node_ids` see
+it) but must never be named in `[glibc239]`/`[glibc238]` (those groups elect the
+x86_64 cross-build host). Add, with real values:
+
+```
+[platform:children]
+fc_kvm
+fc_pvm
+arm_relay
+
+[arm_relay]
+fc-shadow-arm ansible_host=<tailscale-cgnat-ip> ansible_user=ubuntu \
+  hive_name=fc-shadow-arm hive_region=<new-region> \
+  hive_private_ip=<tailscale-cgnat-ip> hive_iroh_port=3399 \
+  hive_relay_urls=https://fc-phoenix.relay.shadw.app:3343,https://fc-sanjose.relay.shadw.app:3343,https://fc-virginia.relay.shadw.app:3343 \
+  hive_bootstrap_peers=<64hex>@<ip:port>|https://<relay>.relay.shadw.app:3343 \
+  hive_trusted_node_ids=<comma-separated 64hex fleet ids INCLUDING this node> \
+  hive_ingress_enabled=false
+```
+
+No `hive_public_ip`: the node is never published to DNS. Run
+`scripts/gen-hive-lockdown.sh` afterward so PEERS/PRIVATE_PEERS pick up the
+private address, then `ansible-playbook playbooks/node-join-arm-relay.yml -e
+new_node=fc-shadow-arm`. Verify ports from a FLEET vantage, not this laptop,
+and serve a URL from the node to itself first.
+
+The playbook deliberately stops at the `--litebox-probe` assert today. It is
+intentionally NOT started as a service: on Linux an unverified Litebox falls
+back to MockBackend, whose tenant commands run on the HOST shell. That is a
+security gate, not a warning, and it needs a real aarch64 Litebox fix plus the
+operator's one-way-door decision before this node may serve anything.
