@@ -135,7 +135,7 @@ pub struct Rounds {
     targets: HashMap<String, TargetState>,
     /// Per ENDPOINT, consecutive rounds in which it was dispatched and did not report before the
     /// round ended, plus the epoch-ms it was last counted. At [`LEASH_AFTER_ROUNDS`] the round
-    /// stops giving that endpoint the full deadline; a single report inside a round clears it.
+    /// stops giving that endpoint the full deadline; a single answer inside a round clears it.
     /// Entries not counted for [`DEAD_AFTER_MS`] are forgotten in `round_done`, so a node that
     /// leaves the fleet leaves no leash state behind.
     ///
@@ -296,6 +296,7 @@ impl Rounds {
     /// that landed late still counts as a missed round, since the round had to end without it. The
     /// first answer after a stretch in which this node reached nobody clears every dead-target
     /// backoff: our own transport works again, so no earlier backoff was evidence about its target.
+    /// A failed or default result is not an answer and must not restore the full deadline.
     pub fn finished(
         &mut self,
         target: &str,
@@ -328,7 +329,7 @@ impl Rounds {
         let Some(st) = self.targets.get_mut(target) else {
             return;
         };
-        if timely {
+        if timely && reached {
             if let Some((n, _)) = self.slow.remove(endpoint_key(target)) {
                 if n >= LEASH_AFTER_ROUNDS {
                     tracing::info!(

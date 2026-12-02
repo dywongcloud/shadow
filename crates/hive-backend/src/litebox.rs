@@ -304,6 +304,7 @@ const MAX_PACKAGE_SCRIPT_BYTES: usize = 16 * 1024;
 const MAX_GUEST_ENV_BYTES: usize = 1024 * 1024;
 const DEFAULT_ARTIFACT_GC_GRACE_SECS: u64 = 600;
 const DEFAULT_ARTIFACT_GC_MAX_REAP_FRACTION: f64 = 0.5;
+const ARTIFACT_GC_MISSING_WARN_INTERVAL_MS: u64 = 60_000;
 /// `/30` links in `10.88.0.0/16` (65536 addresses, four per link): the slot space `allocate_link`
 /// wraps within.
 const LINK_SLOTS: usize = 16384;
@@ -348,6 +349,7 @@ require('/hive-litebox-bind-shim.js');
 "#;
 
 static ARTIFACT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+static LAST_ARTIFACT_GC_MISSING_WARN_MS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2078,13 +2080,17 @@ impl LiteboxBackend {
     /// Reap archives no reference names, plus stale temp and staging entries, under blast-radius
     /// guards: an empty keep set, an entry younger than the grace age
     /// (`HIVE_LITEBOX_ARTIFACT_GC_GRACE_SECS`) and a reaped fraction over the cap
-    /// (`HIVE_LITEBOX_ARTIFACT_GC_MAX_REAP_FRACTION`) are all refused. Referenced archives are
-    /// checked for presence only, never hashed (hashing them under `artifact_lock` queued every
-    /// cold start behind it); content is verified where it is used.
+    /// (`HIVE_LITEBOX_ARTIFACT_GC_MAX_REAP_FRACTION`) are all refused. A missing referenced
+    /// archive is counted, kept by name and rate-limited WARNed; any other inspection error
+    /// fails closed. Referenced archives are checked for presence only, never hashed (hashing
+    /// them under `artifact_lock` queued every cold start behind it); content is verified where
+    /// it is used.
     async fn gc_artifacts_locked(&self, directories: &ArtifactDirectories) -> anyhow::Result<()> {
         directories.verify_bindings()?;
         let mut keep_apps = BTreeSet::new();
         let mut keep_runtimes = BTreeSet::new();
+        let mut missing_apps = 0usize;
+        let mut missing_runtimes = 0usize;
         for name in directories.references.child_names()? {
             let file = directories
                 .references
@@ -2105,25 +2111,49 @@ impl LiteboxBackend {
                 name.to_string_lossy()
             );
             let app_name = Self::app_archive_name(&reference.app_archive_sha256);
-            directories.apps.open_regular(&app_name).with_context(|| {
-                format!(
-                    "litebox artifact GC: referenced app archive missing for {}",
-                    reference.image
-                )
-            })?;
+            match directories.apps.open_regular(&app_name) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    missing_apps += 1;
+                }
+                Err(error) => {
+                    return Err(anyhow::anyhow!(
+                        "litebox artifact GC: cannot inspect referenced app archive for {}: {error}",
+                        reference.image
+                    ));
+                }
+            }
             keep_apps.insert(app_name);
             for runtime in reference.runtimes.values() {
                 let runtime_name = Self::runtime_archive_name(&runtime.archive_sha256);
-                directories
-                    .runtimes
-                    .open_regular(&runtime_name)
-                    .with_context(|| {
-                        format!(
-                            "litebox artifact GC: referenced runtime archive missing for {}",
+                match directories.runtimes.open_regular(&runtime_name) {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        missing_runtimes += 1;
+                    }
+                    Err(error) => {
+                        return Err(anyhow::anyhow!(
+                            "litebox artifact GC: cannot inspect referenced runtime archive for {}: {error}",
                             reference.image
-                        )
-                    })?;
+                        ));
+                    }
+                }
                 keep_runtimes.insert(runtime_name);
+            }
+        }
+        if missing_apps > 0 || missing_runtimes > 0 {
+            let now = now_ms();
+            let last = LAST_ARTIFACT_GC_MISSING_WARN_MS.load(Ordering::Relaxed);
+            if now.saturating_sub(last) >= ARTIFACT_GC_MISSING_WARN_INTERVAL_MS
+                && LAST_ARTIFACT_GC_MISSING_WARN_MS
+                    .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+            {
+                tracing::warn!(
+                    missing_apps,
+                    missing_runtimes,
+                    "litebox artifact GC kept referenced names after missing files; the pass continues with guarded reclaim"
+                );
             }
         }
         anyhow::ensure!(

@@ -855,7 +855,8 @@ fn missing_relation(err: &str) -> Option<&str> {
 }
 
 /// Recreates a table the catalog lost AFTER boot, and reports whether the
-/// caller should retry its statement once.
+/// caller should retry its statement once. The repair shares the caller's
+/// deadline; a spent deadline cannot claim the per-table repair slot.
 ///
 /// `ensure_table_exists` is called only from `init_schema`, so before this a
 /// table lost at runtime stayed missing until the next restart: every later
@@ -866,7 +867,7 @@ fn missing_relation(err: &str) -> Option<&str> {
 async fn repair_missing_table(
     s: &mut Session<guardian_db::sql::GuardianRelationalStorage>,
     err: &str,
-    budget: std::time::Duration,
+    deadline: std::time::Instant,
 ) -> bool {
     let Some(name) = missing_relation(err) else {
         return false;
@@ -878,6 +879,9 @@ async fn repair_missing_table(
     if !index_ready() {
         return false;
     }
+    let Some(_) = budget_left(deadline) else {
+        return false;
+    };
     {
         let mut at = table_repair_at()
             .lock()
@@ -890,7 +894,7 @@ async fn repair_missing_table(
         }
         at.insert(table.to_string(), now);
     }
-    match exec_once(s, ddl, budget).await {
+    match exec_once(s, ddl, deadline).await {
         Ok(_) => {
             tracing::error!(
                 table,
@@ -1091,35 +1095,42 @@ fn timeout_diagnosis(sql: &str) -> String {
     )
 }
 
-/// One guardian statement, bounded: no repair, no retry. Every SQL path reaches
-/// the store through `exec_with_budget`, which wraps exactly one of these.
+/// One guardian statement, bounded by one caller deadline: no repair, no retry.
+/// Request-path statements reach the store through `exec_with_budget`; repair
+/// DDL reaches this primitive directly on the same deadline.
 async fn exec_once(
     s: &mut Session<guardian_db::sql::GuardianRelationalStorage>,
     sql: &str,
-    budget: std::time::Duration,
+    deadline: std::time::Instant,
 ) -> Result<Vec<ExecResult>, String> {
     // Concurrency cap FIRST, before `block_in_place`: a waiter here is an async task, not a
     // pinned OS thread, so a burst costs nothing until it actually runs.
+    let Some(wait_budget) = budget_left(deadline) else {
+        return Err("guardian sql statement budget spent before the slot wait".into());
+    };
     let _slot: Option<tokio::sync::SemaphorePermit<'static>> = match sql_exec_slots() {
-        Some(sem) => match tokio::time::timeout(budget, sem.acquire()).await {
+        Some(sem) => match tokio::time::timeout(wait_budget, sem.acquire()).await {
             Ok(Ok(permit)) => Some(permit),
             Ok(Err(_)) => None,
             Err(_) => {
                 return Err(format!(
                     "guardian sql execute queue saturated: {DEFAULT_SQL_EXEC_MAX_CONCURRENCY} \
-                     statements were already in flight and none finished within {budget:?}"
+                     statements were already in flight and none finished within {wait_budget:?}"
                 ))
             }
         },
         None => None,
     };
+    let Some(left) = budget_left(deadline) else {
+        return Err("guardian sql statement budget spent before execution".into());
+    };
     let handle = tokio::runtime::Handle::current();
     let raw = tokio::task::block_in_place(move || {
         handle.block_on(async {
-            match tokio::time::timeout(budget, s.execute(sql)).await {
+            match tokio::time::timeout(left, s.execute(sql)).await {
                 Ok(Ok(res)) => Ok(res),
                 Ok(Err(e)) => Err(format!("{e}")),
-                Err(_) => Err(format!("guardian sql execute timed out after {budget:?}")),
+                Err(_) => Err(format!("guardian sql execute timed out after {left:?}")),
             }
         })
     });
@@ -1147,27 +1158,32 @@ async fn exec_once(
 /// `tokio::time::timeout` wrapped AROUND this call cannot preempt it -- the budget has to be passed
 /// in and applied to `s.execute` itself.
 ///
-/// A statement that fails with a missing relation it can name gets ONE repair
-/// and ONE retry: the table is recreated from `SCHEMA_TABLES` and the original
-/// statement runs again, so a table the catalog loses after boot heals without
-/// a restart instead of failing every statement until one.
+/// The slot wait, first execution, ONE repair and ONE retry all spend the SAME
+/// caller deadline. No stage receives a fresh budget. A statement that fails
+/// with a missing relation it can name gets ONE repair and ONE retry: the table
+/// is recreated from `SCHEMA_TABLES` and the original statement runs again, so
+/// a table the catalog loses after boot heals without a restart instead of
+/// failing every statement until one.
 async fn exec_with_budget(
     s: &mut Session<guardian_db::sql::GuardianRelationalStorage>,
     sql: &str,
     budget: std::time::Duration,
 ) -> Result<Vec<ExecResult>, String> {
-    match exec_once(s, sql, budget).await {
+    let Some(deadline) = std::time::Instant::now().checked_add(budget) else {
+        return Err("guardian sql statement deadline overflow".into());
+    };
+    match exec_once(s, sql, deadline).await {
         Ok(res) => Ok(res),
-        Err(e) => match repair_missing_table(s, &e, budget).await {
-            true => exec_once(s, sql, budget).await,
+        Err(e) => match repair_missing_table(s, &e, deadline).await {
+            true => exec_once(s, sql, deadline).await,
             false => Err(e),
         },
     }
 }
 
 /// Time left on a request-path deadline; `None` = spent, so the caller skips the statement instead
-/// of paying a bound the request no longer has. One deadline covers every statement of one read, so
-/// a wedged namespace costs the budget ONCE, never once per statement.
+/// of paying a bound the request no longer has. One deadline covers every statement of one read and
+/// the ONE repair and retry of that statement, so a wedged namespace costs the budget ONCE.
 fn budget_left(deadline: std::time::Instant) -> Option<std::time::Duration> {
     let left = deadline.checked_duration_since(std::time::Instant::now())?;
     (!left.is_zero()).then_some(left)

@@ -8540,3 +8540,20 @@ fc-lax2 and watched the watchdog restore it autonomously in under a minute.
 Separately, fc-virginia and fc-virginia-2 are userspace-frozen (ICMP alive,
 all service ports dead from every vantage incl. VPC-internal) and need a
 Tencent-console reboot — out of reach from this session.
+
+## 2026-12-02 - San Jose freeze pressure fixes
+
+Rounds::finished now clears a gossip leash only when a result is both timely
+and reached; a failed or dropped result cannot buy the full round deadline
+again. exec_once and exec_with_budget share ONE caller deadline across slot
+wait, execution, ONE table repair and ONE retry, so a 1500 ms request budget
+cannot be spent three times. gc_artifacts_locked keeps referenced archive
+names after a missing file, counts and rate-limits the broken references, and
+still fails closed on other inspection errors; the empty keep-set and reap
+fraction guards stay in force. Local compile: cargo check -p hive-cloud -p
+hive-backend --locked exit 0. No push, no roll, no DNS write, no persistent
+/etc edit. No test files.
+
+## 2026-12-02 - Staged secret check
+
+A local scripts/check-staged-secrets.mjs now scans a staged unified diff on stdin for credential-shaped assignments in added lines. The caller supplies the diff through gm.git_diff({staged:true}); the script never invokes git and never prints a matched value. RESULT: PASS gates the local commit.
