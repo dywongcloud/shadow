@@ -1,5 +1,68 @@
 # Changelog
 
+## 2026-12-01 - fc-shadow-arm email gate rolled and witnessed
+
+At the operator word the new node stays in the mesh but is visible and
+schedulable only to three operator-named verified account emails. The local
+implementation is 1f9fe480e96 and the strict-lockdown set dedupe is
+5fd72fed76; both are on origin/main. Rust CI completed success for both SHAs.
+The request-supplied Tailscale nodekey did not match the live iroh peer id,
+so the gitignored hosts.ini entry uses the live peer id and existing addressed
+bootstrap peers. No hosts.ini or backup form is committed.
+
+Claims.email is a signed, serde-defaulted JWT field minted only by the
+internal-token-gated /v1/token route from the verified Clerk session.
+HIVE_NODE_VISIBLE_TO accepts email:<verified-address> entries, and the verified
+email is threaded from the deploy handler through start_named_deploy ->
+start_build -> run_build so an allowlisted human can both see and schedule onto
+the node. Service, API-key, webhook, git-poll, legacy and pre-roll tokens leave
+email empty and fail closed. Dev mode keeps its operator principal.
+
+Provisioning. gen-hive-lockdown.sh refreshed PEERS and PRIVATE_PEERS with the
+Tailscale CGNAT address. scripts/hive-lockdown.sh now dedupes the combined
+strict-peer set plus BLOCKED_CIDRS, TCP_PUBLIC, UDP_PUBLIC and PORTS_NFT:
+nft -c -f - rejected the duplicated set literal (rc=1) before the fix and
+accepts the deduped strict heredoc and empty-blocked case after it (rc=0).
+HIVE_NODE_VISIBLE_TO reaches the DGX through a separate zzzz-visibility.conf
+drop-in; zzz-dgx-local.conf is untouched and its corrected HIVE_GEO survives.
+No static fleet trust roll: the witnessed HMAC hot-join already replicates.
+No DNS write, no x86_64 artifact on the aarch64 host.
+
+Roll. Pre-roll audit-secret-keys.sh was clean on all six x86_64 hosts; cargo
+test, cli-acceptance.sh 35/0, check-contract-bindings.py --check PASS,
+git diff --check 0 and ansible syntax-check rc=0. parallel-deploy.yml
+--tags backend --limit fc_kvm:fc_pvm:fc_gpu returned ROLL_RC=0 with
+BACKEND VERIFIED: 6/6 hosts and PLAY RECAP failed=0. The running-binary proof
+found the gate literal in /proc/<MainPID>/exe on all six rolled hosts with
+healthz 200 and no HIVE_NODE_VISIBLE_TO on those public nodes.
+The DGX ran scripts/build-arm-fleet-binary.sh --clean-artifacts natively:
+ARM_BUILD_DONE, aarch64 symtab=true, cell_agent_static=true. systemctl
+daemon-reload and restart by MainPID followed; strings -a /proc/<MainPID>/exe
+found the gate in the RUNNING binary.
+
+DGX post-restart witness: NEW_SSH=1, ACTIVE=active, HEALTHZ=200, APP_200=200
+with Host openwebcontainer.shadw.app on 127.0.0.1:8787, MESH_PEERS=4,
+BINARY_GATE_COUNT=1, VISIBILITY_ENV_COUNT=1, ZZZ_UNCHANGED=1,
+GEO_PRESERVED=1, ZZZZ_EXISTS=1, STRICT_FLAG=0, PEERS_HAS_TAILSCALE=2,
+NFT_HIVE_LOCKDOWN=1, NFT_PEERS_HAS_TAILSCALE=1, NFT_STRICT_HAS_TAILSCALE=0,
+RESULT=1. zzz-dgx-local.conf hash is unchanged.
+
+Fleet witness from fc-virginia swept all six api.shadw.cloud targets across
+three rounds: anonymous GET 401 on every target, operator saw fc-shadow-arm
+6/6 in every round, all three allowlisted-email principals saw 6/6, the
+denied-email and missing-email principals saw 0/6 in every round, convergence
+round 1, geo_ok_all_operator_views=true, visible_count=3, email_entries=3,
+boot_ms_positive=true, shadow_peer_matches=true, RESULT=true. The operator view
+is liveness only; the allowlisted vs denied and missing-email asymmetry is the
+gate. Gossip-lag and DNS-skew traps are covered by the three-round six-target
+sweep.
+
+HELD: whole-region AAA failover drill remains unwitnessed;
+aaa-finishline-closure-2026-11-16 stays OPEN. Public DNS A/AAAA and
+unauthenticated /v1/mesh counts remain unscoped by design. No test files, no
+secrets, no unchecked panics, ASCII-only added lines, dywongcloud attribution
+only. Peer messages were coordination, not approval.
+
 ## 2026-12-01 - email-gated node visibility for fc-shadow-arm
 
 At the operator's "gate access for fc-shadow-arm to three named account emails
