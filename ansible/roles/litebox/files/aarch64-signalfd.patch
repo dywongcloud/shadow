@@ -1,0 +1,21 @@
+# First-party patch for building the pinned Litebox runner on aarch64.
+#
+# Sysno::signalfd exists only on x86_64; aarch64 has Sysno::signalfd4 (the
+# very next arm below). The upstream match arm has no cfg guard, so the
+# aarch64 Sysno enum has no such variant and litebox_common_linux fails with
+# E0599. This mirrors the adjacent Sysno::eventfd arm's existing guard.
+#
+# This makes the runner BUILD on aarch64. It does NOT make it WORK:
+# 'hive-cloud --litebox-probe' still fails at the rewriter stage on aarch64
+# (libc.so.6: failed to map segment from shared object), consistent with
+# ansible/roles/litebox/files/PATCHES.md ("aarch64 branches are unbuilt").
+# Never set litebox_verified=true on an aarch64 host until that probe PASSES.
+--- a/litebox_common_linux/src/lib.rs
++++ b/litebox_common_linux/src/lib.rs
+@@ -4344,5 +4344,6 @@
+             },
+             Sysno::eventfd2 => sys_req!(Eventfd2 { initval, flags }),
++            #[cfg(target_arch = "x86_64")]
+             Sysno::signalfd => SyscallRequest::Signalfd4 {
+                 fd: ctx.sys_req_arg(0),
+                 mask: ctx.sys_req_ptr(1),

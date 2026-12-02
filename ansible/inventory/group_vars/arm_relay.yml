@@ -1,0 +1,20 @@
+---
+# Defaults for [arm_relay]: aarch64 Ubuntu nodes on a PRIVATE network.
+# Overridden per host in the operator-owned, git-ignored hosts.ini.
+hive_arch: aarch64
+hive_ingress_enabled: false       # never published to DNS: no dedicated public IPv4
+hive_dht_publish_direct: "0"      # publish the relay URL, never a public ip:port
+hive_iroh_port: 3399
+hive_container_runtime: runc
+hive_peer_trust_enabled: true
+# ADDRESSED peers only: <64hex>[@ip:port[+ip:port]][|relay-url]
+# Relay URLs are https :3343 hostnames (wildcard cert), never IP literals.
+hive_relay_urls: ""
+hive_bootstrap_peers: ""
+hive_private_ip: ""
+hive_trusted_node_ids: []
+hive_build_executor_install: false
+# Full 40-hex pin: only a full sha fetches this rewritten history
+# (ansible/AGENTS.md "Isolation roles"). Must match
+# ansible/roles/litebox/defaults/main.yml litebox_commit.
+litebox_commit: c325d5d9d446948b2b9030a3589bbee482b58c88

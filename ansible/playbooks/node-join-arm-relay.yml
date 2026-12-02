@@ -1,0 +1,493 @@
+---
+# Day-2 bring-up for ONE aarch64 Ubuntu node on a PRIVATE network (Tailscale).
+#
+# Why a separate playbook: roles/prerequisites asserts dnf (TencentOS/Rocky),
+# playbooks/node-join.yml asserts membership in [fc_kvm]/[fc_pvm] and applies
+# the Firecracker/PVM roles (this VM has no /dev/kvm), and
+# scripts/build-fleet-binary.sh emits x86_64 glibc 2.38/2.39 only. None of
+# those paths can provision an aarch64 relay-only node.
+#
+# Relay-only contract (see AGENTS.md "Mesh transport" / "DNS"):
+#   * NO hive_public_ip, hive_ingress_enabled=false: never published to DNS.
+#   * HIVE_RELAY_URLS: https :3343 HOSTNAMES (wildcard cert *.relay.shadw.app).
+#     An IP-literal relay URL fails TLS verification.
+#   * HIVE_BOOTSTRAP_PEERS: ADDRESSED peers (<64hex>[@ip:port][|relay-url]),
+#     never bare ids.
+#   * HIVE_DHT_PUBLISH_DIRECT=0: publish the relay URL only.
+#   * HIVE_PRIVATE_ADDR + HIVE_IROH_PORT: the Tailscale CGNAT address, so a
+#     peer on the same tailnet can dial the private candidate directly.
+#   * HIVE_TRUSTED_NODE_IDS + HIVE_PEER_TRUST=1: EVERY fleet id, else mutating
+#     gossip is rejected with "REJECTED mutating gossip: no verified+trusted
+#     signer".
+#
+# Usage:
+#   ansible-playbook playbooks/node-join-arm-relay.yml -e new_node=<host>
+#
+# All gates FAIL CLOSED. Nothing here sets HIVE_LITEBOX_VERIFIED=1 unless the
+# real --litebox-probe passes ON this host with the exact staged runner.
+
+- name: Fail fast without a complete relay-only contract
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [always]
+  vars:
+    _nc: "{{ hostvars[new_node | default('__missing__')] | default({}) }}"
+  tasks:
+    - name: Assert new_node is in the ARM relay group
+      ansible.builtin.assert:
+        that:
+          - new_node is defined
+          - new_node in (groups['arm_relay'] | default([]))
+          - _nc.hive_relay_urls is defined
+          - (_nc.hive_relay_urls | length) > 0
+          - _nc.hive_bootstrap_peers is defined
+          - (_nc.hive_bootstrap_peers | length) > 0
+          - _nc.hive_private_ip is defined
+          - _nc.hive_iroh_port is defined
+          - _nc.hive_public_ip is not defined
+          - not (_nc.hive_ingress_enabled | default(false) | bool)
+          - (_nc.hive_dht_publish_direct | default('0') | string) == '0'
+          - (_nc.hive_peer_trust_enabled | default(false) | bool)
+          - (_nc.hive_trusted_node_ids | default([]) | length) > 0
+          - _nc.hive_cp_owner_chain is defined
+          - _nc.hive_cp_voters is defined
+        fail_msg: >-
+          Relay-only ARM bring-up needs a defined new_node in [arm_relay],
+          ADDRESSED bootstrap peers, https :3343 relay hostnames, a private
+          address, NO public IP, ingress disabled, DHT direct-publish off,
+          peer-trust on with a non-empty allowlist, and the owner chain/voters.
+          A missing piece here is a mesh lockout, not a warning.
+
+    - name: Refuse IP-literal relay URLs (wildcard cert is hostname-only)
+      ansible.builtin.assert:
+        that: >-
+          (_nc.hive_relay_urls.split(',')
+           | map('trim')
+           | reject('match', '^https://[a-zA-Z0-9.-]+:3343$')
+           | list | length) == 0
+        fail_msg: "every HIVE_RELAY_URLS entry must be https://<hostname>:3343"
+
+    - name: Refuse BARE ids in bootstrap peers (addressed peers only)
+      ansible.builtin.assert:
+        that: >-
+          (_nc.hive_bootstrap_peers.split(',')
+           | map('trim')
+           | reject('match', '^[0-9a-f]{64}[@|:].*$')
+           | list | length) == 0
+        fail_msg: >-
+          HIVE_BOOTSTRAP_PEERS must be ADDRESSED peers: a 64-hex id followed
+          by @ip:port, +ip:port or |relay-url. Bare ids are never admitted.
+
+- name: Provision the ARM node -- Ubuntu/apt prerequisites
+  hosts: "{{ new_node }}"
+  become: true
+  gather_facts: true
+  tags: [prerequisites]
+  tasks:
+    - name: Assert this is really aarch64 Ubuntu with an apt package manager
+      ansible.builtin.assert:
+        that:
+          - ansible_architecture == 'aarch64'
+          - ansible_system == 'Linux'
+          - ansible_distribution == 'Ubuntu'
+          - ansible_pkg_mgr == 'apt'
+        fail_msg: "this playbook is aarch64 Ubuntu/apt only"
+
+    - name: Install base, build and mesh packages
+      ansible.builtin.apt:
+        name:
+          - build-essential
+          - pkg-config
+          - libssl-dev
+          - clang
+          - cmake
+          - git
+          - curl
+          - jq
+          - rsync
+          - iproute2
+          - nftables
+          - podman
+          - python3
+        state: present
+        update_cache: true
+
+    - name: /dev/net/tun must exist (Litebox per-cell TUN networking)
+      ansible.builtin.stat:
+        path: /dev/net/tun
+      register: _tun
+      failed_when: not _tun.stat.exists or not _tun.stat.ischr
+
+    - name: Disable + mask firewalld (hive-lockdown.sh is the sole firewall)
+      ansible.builtin.systemd:
+        name: firewalld
+        state: stopped
+        enabled: false
+        masked: true
+      failed_when: false
+
+    - name: Mesh UDP buffer ceiling (iroh wants 7 MiB at bind time)
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/90-hive-udp.conf
+        mode: "0644"
+        content: |
+          net.core.rmem_max = 8388608
+          net.core.wmem_max = 8388608
+          net.core.netdev_max_backlog = 5000
+      register: _udp
+
+    - name: Apply UDP sysctls
+      ansible.builtin.command: sysctl -p /etc/sysctl.d/90-hive-udp.conf
+      when: _udp is changed
+      changed_when: true
+
+    - name: Install rustup + stable (native aarch64, never a cross std)
+      ansible.builtin.shell: |
+        set -e
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+        sh /tmp/rustup-init.sh -y --default-toolchain stable --profile minimal
+      args:
+        creates: /root/.cargo/bin/cargo
+      changed_when: true
+
+    - name: Install Node 24 LTS arm64 only after a real SHA-256 match
+      ansible.builtin.shell: |
+        set -eu
+        V=v24.22.3
+        A=node-$V-linux-arm64
+        if /usr/local/bin/node --version 2>/dev/null | grep -qx "$V"; then
+          echo NODE_ALREADY_CURRENT; exit 0
+        fi
+        cd /tmp
+        curl -fsSLO "https://nodejs.org/dist/$V/$A.tar.xz"
+        curl -fsSL "https://nodejs.org/dist/$V/SHASUMS256.txt" -o /tmp/node-SHASUMS256.txt
+        WANT=$(awk -v n="$A.tar.xz" '$2 == n {print $1}' /tmp/node-SHASUMS256.txt)
+        GOT=$(sha256sum "/tmp/$A.tar.xz" | awk '{print $1}')
+        [ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || { echo NODE_SHA_MISMATCH >&2; exit 96; }
+        tar -xJf "/tmp/$A.tar.xz" -C /usr/local --strip-components=1
+        rm -f "/tmp/$A.tar.xz" /tmp/node-SHASUMS256.txt
+        /usr/local/bin/node --version
+      register: _node
+      changed_when: "'NODE_ALREADY_CURRENT' not in _node.stdout"
+      args:
+        executable: /bin/bash
+
+    - name: Create hive data + source directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /root/hive/crates
+        - /root/hive/vendor
+        - /root/fc-target
+        - /var/lib/hive/data
+        - /var/lib/hive/bin
+        - /var/lib/hive/rootfs
+        - /run/hive
+        - /etc/hive
+        - /root/litebox-patches
+        - /etc/systemd/system/hive-node.service.d
+
+- name: Build the controller NATIVELY (no x86_64 artifact can land here)
+  hosts: "{{ new_node }}"
+  become: true
+  gather_facts: false
+  tags: [build]
+  tasks:
+    - name: Sync crates/ (exact workspace source)
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../../crates/"
+        dest: /root/hive/crates/
+        delete: true
+        rsync_opts: ["--exclude=target", "--exclude=.git", "--exclude=tmp"]
+
+    - name: Sync vendor/ (patched crates, e.g. iroh and guardian-db)
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../../vendor/"
+        dest: /root/hive/vendor/
+        delete: true
+        rsync_opts: ["--exclude=target", "--exclude=.git", "--exclude=tmp"]
+
+    - name: Copy the exact pinned workspace manifests
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../{{ item }}"
+        dest: "/root/hive/{{ item }}"
+        mode: "0644"
+      loop: [Cargo.toml, Cargo.lock]
+
+    - name: Install the native aarch64 build lane
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../scripts/build-arm-fleet-binary.sh"
+        dest: /usr/local/sbin/hive-arm-build.sh
+        mode: "0755"
+
+    - name: Build + verify aarch64 ELF, .symtab and static cell agent
+      ansible.builtin.command:
+        cmd: /usr/local/sbin/hive-arm-build.sh --clean-artifacts
+      environment:
+        HIVE_ARM_SRC_DIR: /root/hive
+        HIVE_ARM_TARGET_DIR: /root/fc-target
+        HIVE_ARM_OUT_DIR: /var/lib/hive/bin
+        HIVE_ARM_RUSTUP_HOME: /root/.rustup
+        HIVE_ARM_CARGO_HOME: /root/.cargo
+      async: 3600
+      poll: 30
+      changed_when: true
+
+    - name: Refuse an x86_64 binary on an aarch64 node
+      ansible.builtin.command:
+        cmd: file /var/lib/hive/bin/hive-cloud
+      register: _elf
+      changed_when: false
+      failed_when: "'ARM aarch64' not in _elf.stdout"
+
+- name: Stage the pinned Litebox runner, gated on a REAL probe
+  hosts: "{{ new_node }}"
+  become: true
+  gather_facts: false
+  tags: [litebox]
+  tasks:
+    - name: Fetch Litebox at the pinned 40-hex sha
+      ansible.builtin.git:
+        repo: https://github.com/AnEntrypoint/litebox
+        dest: /root/litebox-src
+        version: "{{ litebox_commit }}"
+        refspec: "+{{ litebox_commit }}:refs/remotes/origin/pinned"
+        force: true
+
+    - name: Copy the four patches to the host
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../roles/litebox/files/{{ item }}"
+        dest: "/root/litebox-patches/{{ item }}"
+        mode: "0644"
+      loop:
+        - networking.patch
+        - fork-inplace.patch
+        - tcp-keepalive.patch
+        - aarch64-signalfd.patch
+
+    - name: Apply the three fleet patches, in order (fail loudly on drift)
+      ansible.builtin.command:
+        cmd: "git apply /root/litebox-patches/{{ item }}.patch"
+        chdir: /root/litebox-src
+      loop: [networking, fork-inplace, tcp-keepalive]
+      register: _patches
+      failed_when: _patches.rc != 0
+      changed_when: true
+
+    - name: Apply the FIRST-PARTY aarch64 build patch (aarch64 only)
+      ansible.builtin.command:
+        cmd: git apply /root/litebox-patches/aarch64-signalfd.patch
+        chdir: /root/litebox-src
+      failed_when: false
+      register: _arm_patch
+      changed_when: "_arm_patch.rc == 0"
+
+    - name: Build litebox_runner_linux_userland (release)
+      ansible.builtin.command:
+        cmd: /root/.cargo/bin/cargo +stable build --release --bin litebox_runner_linux_userland
+        chdir: /root/litebox-src
+      environment:
+        RUSTUP_HOME: /root/.rustup
+        CARGO_HOME: /root/.cargo
+        CARGO_TARGET_DIR: /root/litebox-src/target
+        CARGO_BUILD_JOBS: "2"
+      async: 1800
+      poll: 30
+      changed_when: true
+
+    - name: Stage the runner at the reviewed path
+      ansible.builtin.copy:
+        src: /root/litebox-src/target/release/litebox_runner_linux_userland
+        dest: /usr/local/bin/litebox-runner
+        mode: "0755"
+        remote_src: true
+
+    - name: Run the REAL Tier-1 + Tier-2 Litebox probe (never assume a pass)
+      ansible.builtin.command:
+        cmd: /var/lib/hive/bin/hive-cloud --litebox-probe
+      environment:
+        HIVE_DATA: /var/lib/hive/data
+      register: _litebox_probe
+      changed_when: false
+      failed_when: false
+
+    - name: REFUSE to mark Litebox verified unless BOTH probe tiers passed
+      ansible.builtin.assert:
+        that:
+          - _litebox_probe.rc == 0
+          - "'litebox smoke test: PASS' in _litebox_probe.stdout"
+        fail_msg: >-
+          hive-cloud --litebox-probe did not pass on this aarch64 host
+          (rc={{ _litebox_probe.rc }}). HIVE_LITEBOX_VERIFIED stays UNSET and
+          the node stays on the fallback backend. Setting the flag without a
+          real pass would run tenant commands on the HOST shell. As of
+          2026-12-01 the pinned Litebox Linux runner's aarch64 mmap/ELF path
+          is unbuilt (ansible/roles/litebox/files/PATCHES.md), so this gate is
+          expected to refuse. Do not weaken it.
+
+    - name: Write HIVE_LITEBOX_VERIFIED=1 only after the probe passed
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/hive-node.service.d/litebox-verified.conf
+        mode: "0644"
+        content: |
+          [Service]
+          Environment=HIVE_LITEBOX_VERIFIED=1
+      notify: [reload systemd, restart hive-node]
+
+- name: Firewall -- the sole lockdown, with the Tailscale accept in INPUT
+  hosts: "{{ new_node }}"
+  become: true
+  gather_facts: false
+  tags: [lockdown]
+  tasks:
+    - name: Install hive-lockdown.sh (PEERS/PRIVATE_PEERS generated from inventory)
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../scripts/hive-lockdown.sh"
+        dest: /usr/local/sbin/hive-lockdown.sh
+        mode: "0755"
+
+    - name: Install hive-lockdown.service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/hive-lockdown.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Hive node public-port lockdown
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/hive-lockdown.sh
+          RemainAfterExit=yes
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Enable + run the lockdown now
+      ansible.builtin.systemd:
+        name: hive-lockdown
+        state: restarted
+        enabled: true
+        daemon_reload: true
+
+    # A priority -95 accept table does NOT stop a later policy-drop base
+    # chain. The Tailscale accept MUST live in the BASE chain that INPUT jumps
+    # to (hook input), not in a separate table. Find every such chain from the
+    # live ruleset, then install one idempotent accept rule in each.
+    - name: Accept Tailscale traffic in every hook-input base chain
+      ansible.builtin.shell: |
+        set -eu
+        nft -j list ruleset > /tmp/hive-nft-ruleset.json
+        python3 - <<'PY'
+        import json, subprocess
+        rs = json.load(open('/tmp/hive-nft-ruleset.json'))
+        added = 0
+        for obj in rs.get('nftables', []):
+            ch = obj.get('chain')
+            if not ch or ch.get('hook') != 'input':
+                continue
+            fam, table, name = ch['family'], ch['table'], ch['name']
+            out = subprocess.run(
+                ['nft', '-a', 'list', 'chain', fam, table, name],
+                capture_output=True, text=True).stdout
+            for line in out.splitlines():
+                if 'iifname "tailscale0"' in line and 'accept' in line:
+                    parts = line.split()
+                    for i, tok in enumerate(parts):
+                        if tok == 'handle' and i + 1 < len(parts):
+                            handle = parts[i + 1]
+                    if handle:
+                        subprocess.run(
+                            ['nft', 'delete', 'rule', fam, table, name, 'handle', handle],
+                            check=False)
+            subprocess.run(
+                ['nft', 'add', 'rule', fam, table, name,
+                 'iif', 'tailscale0', 'counter', 'accept'], check=True)
+            added += 1
+        print('TAILSCALE_ACCEPT_CHAINS=' + str(added))
+        assert added > 0, 'no hook-input base chain found; Tailscale accept not installed'
+        PY
+      args:
+        executable: /bin/bash
+      register: _ts_accept
+      changed_when: true
+
+- name: Render the unit with the FULL fleet env contract
+  hosts: "{{ new_node }}"
+  become: true
+  gather_facts: false
+  tags: [unit]
+  tasks:
+    - name: Reuse the ONE fleet unit template (never a hand-copied env list)
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/hive_platform/templates/hive-node.service.j2"
+        dest: /etc/systemd/system/hive-node.service
+        mode: "0644"
+      vars:
+        hive_binary_path: /var/lib/hive/bin/hive-cloud
+        hive_src_dir: /root/hive
+      notify: [reload systemd, restart hive-node]
+
+    - name: Relay-only + private-path + peer-trust drop-in
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/hive-node.service.d/arm-relay.conf
+        mode: "0644"
+        content: |
+          [Service]
+          Environment=HIVE_RELAY_URLS={{ hive_relay_urls }}
+          Environment=HIVE_BOOTSTRAP_PEERS={{ hive_bootstrap_peers }}
+          Environment=HIVE_DHT_PUBLISH_DIRECT=0
+          Environment=HIVE_PRIVATE_ADDR={{ hive_private_ip }}
+          Environment=HIVE_IROH_PORT={{ hive_iroh_port }}
+          Environment=HIVE_PEER_TRUST=1
+          Environment=HIVE_TRUSTED_NODE_IDS={{ hive_trusted_node_ids | join(',') }}
+      notify: [reload systemd, restart hive-node]
+
+    - name: Databases -- admit NEW placement only with a proven public address
+      ansible.builtin.assert:
+        that: hive_public_ip is defined or hive_public_ip6 is defined
+        fail_msg: >-
+          databases::db_host_admissible (crates/hive-cloud/src/databases.rs)
+          refuses NEW managed-database placement on a node with neither
+          public_ip nor public_ip6. A relay-only node with no public address
+          STRANDS the database (the <slug>.{db_domain} A/AAAA record has no
+          address to publish, and db_gateway splices on that SAME node).
+          Seer delegates only names with >= TWO proven nameservers, so a
+          single new region cannot get delegation either. To make databases
+          schedulable here, publish a tailnet-resolvable HIVE_PUBLIC_IP6 AND
+          have the DB zone answer it, then re-run this gate. Never re-host a
+          stranded database: re-provisioning yields an EMPTY database.
+      when: hive_db_domain | default('') | length > 0
+
+    - name: Record the BuildExecutor and GPU capability decisions
+      ansible.builtin.debug:
+        msg:
+          - >-
+            BuildExecutor: NodeInfo::build_isolation_protocol comes from the
+            live boot probe build_executor::init_installed(), which reads
+            /var/lib/hive/build-executor.json. The sanctioned
+            nw-build-executor.yml roll pins gVisor to x86_64 and needs a NEW
+            reviewed digest-pinned aarch64 base. Never invent a digest. Until
+            that review lands this node correctly advertises
+            build_isolation_protocol=None and is excluded from repository-build
+            placement (fail closed).
+          - >-
+            GPU inference: detect_gpus() (resources.rs) returns (0,None,0)
+            when no nvidia-smi/GPU is visible, so gpu_count=0 and GPU
+            functions are refused with "no serverless GPU". DO NOT set
+            HIVE_GPUS to fake one. Inference IS deployable as a PROJECT: a
+            project's inference spec gets HIVE_INFERENCE_URL injected into its
+            env (inference.rs, docs/inference-backends.md), so it calls the
+            fleet's managed inference endpoint without needing a local GPU.
+
+  handlers:
+    - name: reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+    - name: restart hive-node
+      ansible.builtin.systemd:
+        name: hive-node
+        state: restarted
+        enabled: true
