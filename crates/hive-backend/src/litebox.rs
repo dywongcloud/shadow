@@ -58,8 +58,8 @@ use std::io::{Read as StdRead, Seek as StdSeek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 #[cfg(unix)]
 use std::{
     os::fd::{AsRawFd, FromRawFd},
@@ -349,6 +349,9 @@ require('/hive-litebox-bind-shim.js');
 "#;
 
 static ARTIFACT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+/// Process-relative monotonic clock for the GC WARN latch. Wall-clock `now_ms()` can jump
+/// backwards and suppress the next minute of warnings; a monotonic `Instant` cannot.
+static ARTIFACT_GC_CLOCK: OnceLock<Instant> = OnceLock::new();
 static LAST_ARTIFACT_GC_MISSING_WARN_MS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -2081,10 +2084,11 @@ impl LiteboxBackend {
     /// guards: an empty keep set, an entry younger than the grace age
     /// (`HIVE_LITEBOX_ARTIFACT_GC_GRACE_SECS`) and a reaped fraction over the cap
     /// (`HIVE_LITEBOX_ARTIFACT_GC_MAX_REAP_FRACTION`) are all refused. A missing referenced
-    /// archive is counted, kept by name and rate-limited WARNed; any other inspection error
-    /// fails closed. Referenced archives are checked for presence only, never hashed (hashing
-    /// them under `artifact_lock` queued every cold start behind it); content is verified where
-    /// it is used.
+    /// archive is counted and kept by name; the broken-reference WARN is emitted only after a
+    /// successful guarded reclaim and is rate-limited by a monotonic process clock. Any other
+    /// inspection error fails closed. Referenced archives are checked for presence only, never
+    /// hashed (hashing them under `artifact_lock` queued every cold start behind it); content is
+    /// verified where it is used.
     async fn gc_artifacts_locked(&self, directories: &ArtifactDirectories) -> anyhow::Result<()> {
         directories.verify_bindings()?;
         let mut keep_apps = BTreeSet::new();
@@ -2141,21 +2145,7 @@ impl LiteboxBackend {
                 keep_runtimes.insert(runtime_name);
             }
         }
-        if missing_apps > 0 || missing_runtimes > 0 {
-            let now = now_ms();
-            let last = LAST_ARTIFACT_GC_MISSING_WARN_MS.load(Ordering::Relaxed);
-            if now.saturating_sub(last) >= ARTIFACT_GC_MISSING_WARN_INTERVAL_MS
-                && LAST_ARTIFACT_GC_MISSING_WARN_MS
-                    .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-                    .is_ok()
-            {
-                tracing::warn!(
-                    missing_apps,
-                    missing_runtimes,
-                    "litebox artifact GC kept referenced names after missing files; the pass continues with guarded reclaim"
-                );
-            }
-        }
+        let missing_refs = missing_apps > 0 || missing_runtimes > 0;
         anyhow::ensure!(
             !keep_apps.is_empty(),
             "litebox artifact GC refuses an empty keep set"
@@ -2225,6 +2215,27 @@ impl LiteboxBackend {
                 .sync_all()?;
         }
         directories.verify_bindings()?;
+        if missing_refs {
+            // Add one interval so the first broken-reference pass warns immediately, while later
+            // passes stay at most one WARN per interval on a monotonic clock.
+            let now = ARTIFACT_GC_CLOCK
+                .get_or_init(Instant::now)
+                .elapsed()
+                .as_millis() as u64;
+            let now = now.saturating_add(ARTIFACT_GC_MISSING_WARN_INTERVAL_MS);
+            let last = LAST_ARTIFACT_GC_MISSING_WARN_MS.load(Ordering::Relaxed);
+            if now.saturating_sub(last) >= ARTIFACT_GC_MISSING_WARN_INTERVAL_MS
+                && LAST_ARTIFACT_GC_MISSING_WARN_MS
+                    .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+            {
+                tracing::warn!(
+                    missing_apps,
+                    missing_runtimes,
+                    "litebox artifact GC kept referenced names after missing files; guarded reclaim completed"
+                );
+            }
+        }
         Ok(())
     }
 

@@ -8557,3 +8557,7 @@ hive-backend --locked exit 0. No push, no roll, no DNS write, no persistent
 ## 2026-12-02 - Staged secret check
 
 A local scripts/check-staged-secrets.mjs now scans a staged unified diff on stdin for credential-shaped assignments in added lines. The caller supplies the diff through gm.git_diff({staged:true}); the script never invokes git and never prints a matched value. RESULT: PASS gates the local commit.
+
+## 2026-12-02 - Litebox WARN accuracy
+
+The missing-reference WARN now fires only after a successful guarded reclaim, never before a guard refusal. Its 60 s latch uses a process-relative monotonic Instant instead of wall-clock now_ms, so backward clock steps cannot suppress the next warning. No push, no roll, no DNS write, no persistent /etc edit. No test files.
