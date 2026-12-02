@@ -53,7 +53,7 @@ pub enum IntegrityEntryKind {
     },
     ExecutionStarted {
         cell_id: String,
-        /// "firecracker" | "litebox" | "litebox-macos" | "mock" — verbatim from
+        /// "firecracker" | "litebox" | "litebox-macos" | "mock" - verbatim from
         /// `NodeInfo`'s existing `backend_name`, never re-derived. The vocabulary
         /// and its predicates live in `crate::backend_kind`.
         backend: String,

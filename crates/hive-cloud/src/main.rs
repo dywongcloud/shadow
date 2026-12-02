@@ -892,7 +892,7 @@ async fn async_main() -> anyhow::Result<()> {
         if macos_litebox_live {
             tracing::warn!(
                 "isolation backend: Litebox on macOS (native userspace Linux ABI, Tier-2 sudo grant proved) \
-                 — Node functions run in the Seatbelt guest; builds and other runtimes stay on the bare \
+                 - Node functions run in the Seatbelt guest; builds and other runtimes stay on the bare \
                  host. NOT a hardware isolation boundary and NOT the Linux LiteboxBackend; see \
                  hive_backend::litebox_macos module doc for the full security posture."
             );
