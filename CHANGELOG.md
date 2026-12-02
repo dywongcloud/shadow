@@ -1,5 +1,47 @@
 # Changelog
 
+## 2026-12-01 - measured per-step build-time baseline
+
+At the operator's "builds and deployments are extremely slow ... get to the
+bottom of this". An adversarial build-speed workflow's three derive lenses
+independently reported `NO_MEASURED_BASELINE`: `BuildStepResult.elapsed` is
+produced at `build_executor.rs:2765` but was never surfaced, so there is no
+measured cold build / warm build / one-file edit-to-test / per-step wall time
+anywhere in the tree. Under "measurement gates optimization claims", an
+unmeasured speedup claim is inadmissible: this change adds the measurement,
+NOT a speedup.
+
+ONE shared primitive: `IsolatedBuild::run` (`git.rs`), the single funnel for
+every repository build step on BOTH the host and isolated lanes. It now emits
+one `[build-step] label=... lane=host|isolated exit=... elapsed_ms=...` line
+into the build log per step, using the executor's own `result.elapsed` on the
+isolated lane and a local `Instant` on the host lane. `log_build_step` is pure
+metadata: platform-owned label only, no tenant text, no secret, no exit-code
+or admission decision change, no request-path work.
+
+LIVE WITNESS: the real `hive-cloud` binary on loopback with a throwaway data
+dir and a local `file://` repo, driven by the real `shadw deploy --follow`.
+`DEPLOY_RC=0`, `DEPLOY_READY=True`, and the real `GET /v1/builds/:id` log
+carried `[build-step] label=re-materialize hardlinked dependency files
+lane=host exit=0 elapsed_ms=107`. Three earlier witness-harness failures were
+the harness, not the code: a non-existent `/v1/builds` collection route
+(correct route `/v1/admin/data/builds`), the `LogLine.line` field read as
+`text`, and a single-token label regex where the real label contains spaces.
+Each was corrected and re-run to a positive result.
+
+MEASURED ITERATION LEDGER this session (cargo check -p hive-core -p
+hive-backend -p hive-cloud --locked): 58.82s cold, 31.90s warm, 11.08s /
+9.99s / 15.14s incremental; cargo test --workspace --locked 0 failed;
+cli-acceptance 35/0; check-contract-bindings PASS; git diff --check 0.
+
+HELD: no speedup is claimed. The per-deploy reseal -> seal -> deliver sequence
+repeats once per serving node (`git.rs:4339`, `:4380`, `:4404`, `:4973`), and
+the opt-in immutable-generation fanout lane is default OFF; both are
+production changes needing a rolled binary and a fresh operator word before a
+speedup can be witnessed. The wider build-speed adversarial workflow
+(`wf_0aebf7f0-95b`) is still deriving/refuting at this commit. No push, no
+roll, no DNS write, no test files; local commit only.
+
 ## 2026-12-01 - adversarial multi-writer derivation: zero admissible claims
 
 At the operator's request to "modify/revise the p2p network and cooperative

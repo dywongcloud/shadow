@@ -8901,6 +8901,26 @@ fn build_executor_platform_fault(error: &anyhow::Error) -> bool {
     )
 }
 
+/// Emit ONE measured baseline line per repository build step. Pure metadata:
+/// writes only to the build log, reads no secrets, and never changes an exit
+/// code or admission decision. The label is platform-owned, never tenant text.
+fn log_build_step(
+    cloud: &Arc<CloudState>,
+    bid: &str,
+    label: &str,
+    lane: &str,
+    exit_code: i32,
+    elapsed: Duration,
+) {
+    cloud.builds.log(
+        bid,
+        format!(
+            "  [build-step] label={label} lane={lane} exit={exit_code} elapsed_ms={}",
+            elapsed.as_millis()
+        ),
+    );
+}
+
 struct IsolatedBuild {
     root: PathBuf,
     session: Option<crate::build_executor::BuildSession>,
@@ -9047,10 +9067,19 @@ impl IsolatedBuild {
         bid: &str,
         env: &std::collections::BTreeMap<String, String>,
     ) -> anyhow::Result<i32> {
+        // MEASUREMENT, not an optimization. Every repository build step funnels
+        // through this one primitive on BOTH lanes, so this is the single place
+        // a per-step wall-time baseline can be recorded. Speedup claims are
+        // inadmissible without it; the log line is metadata and cannot fail a
+        // build, change an exit code, or bypass any gate.
+        let started = std::time::Instant::now();
+        let lane = if self.host_build { "host" } else { "isolated" };
         if self.host_build {
-            return self
+            let code = self
                 .run_host(dir, command, label, args, accept_nonzero, cloud, bid, env)
-                .await;
+                .await?;
+            log_build_step(cloud, bid, label, lane, code, started.elapsed());
+            return Ok(code);
         }
         let cwd = self.workspace_path(dir)?;
         let session = self
@@ -9089,6 +9118,7 @@ impl IsolatedBuild {
         if cloud.build_cancels.is_cancelled(bid) {
             return Err(BuildCancelled.into());
         }
+        log_build_step(cloud, bid, label, lane, result.exit_code, result.elapsed);
         Ok(result.exit_code)
     }
 
