@@ -135,3 +135,28 @@ intentionally NOT started as a service: on Linux an unverified Litebox falls
 back to MockBackend, whose tenant commands run on the HOST shell. That is a
 security gate, not a warning, and it needs a real aarch64 Litebox fix plus the
 operator's one-way-door decision before this node may serve anything.
+
+## CI gates actually run (2026-12-01)
+
+| gate | result |
+| --- | --- |
+| `python3 -I scripts/check-contract-bindings.py --check` | PASS bindings=34 layers=4 gates=35 fail_open=4 secrets_clean=1 |
+| `sh scripts/cli-acceptance.sh` | 35 passed / 0 failed (rc=0) |
+| `cargo test --workspace --locked`, first run | 1 FAILED in `fluid-gateway/tests/gateway.rs`: `wait_until_lease_held_open_after_response_for_a_bun_function`, 404 vs 200; 11 passed |
+| same test run alone | PASS (1 passed, 0 failed) |
+| full `fluid-gateway --test gateway` binary rerun | 12 passed / 0 failed |
+| `cargo test --workspace --locked`, rerun | rc=0, all pass |
+| `git diff --check` | clean |
+| `ansible-playbook --syntax-check` | rc=0, 6 plays |
+| `bash -n scripts/build-arm-fleet-binary.sh` | PASS |
+| `git apply --check` of aarch64-signalfd.patch vs pristine pinned tree | PASS |
+
+The one failing test is a concurrency flake, not a regression: this session's
+diff contains no Rust source (shell, ansible, YAML, docs, and one patch only),
+and the test passes both alone and with its full binary on rerun. No test file
+was written or edited. `scripts/cli-acceptance.sh` prints benign `rm` warnings
+while cleaning its scratch dir (read-only staged artifacts); the script's own
+result line is `35 passed, 0 failed` and rc=0.
+
+Attribution: dywongcloud only, no Co-Authored-By or Claude/Anthropic trailer.
+No push.
