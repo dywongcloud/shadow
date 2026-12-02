@@ -1,5 +1,52 @@
 # Changelog
 
+## 2026-12-01 - native attachDatabasePool and @vercel/functions support
+
+At the operator's request to "implement native support for attachDatabasePool(pool)
+from @vercel/functions" while improving build/deploy speed. No push, no roll, no
+DNS write, no test files; local commit only.
+
+MEASURED CONTRACT, not guessed: upstream @vercel/functions' `attachDatabasePool`
+calls `getContext()` from `globalThis[Symbol.for('@vercel/request-context')]`,
+reads `waitUntil` + `deadline`, and is gated on Vercel-only env vars. Its
+`getIdleTimeout` covers pg (`options.idleTimeoutMillis`), mysql
+(`config.connectionConfig.idleTimeout`), mysql2/mariadb (`config.idleTimeout`),
+MongoDB (`options.maxIdleTimeMS`), Redis (`options.socket`) and generic
+`poolTimeout`/`idleTimeout`. Its pg path wraps `connect()` to bind the acquiring
+request to each client, then on `release` schedules a timer of idleTimeout+100ms
+and calls `waitUntil` on it, cancelling/rescheduling on each release.
+
+IMPLEMENTATION: one first-party CJS module, `assets/vercel-functions.cjs`, with
+CJS + ESM + .d.ts entries staged into `node_modules/@vercel/functions` AFTER
+dependency install (`npm ci` removes node_modules) and BEFORE the build (a
+bundler resolves imports then). A project-installed package is NEVER shadowed:
+the staging script skips it in the selected app AND the monorepo install root,
+and `after-shim.cjs` layers only the three lifecycle exports over an installed
+package via `Module._load`. Every staged path is platform-templated, refuses
+symlink takeover, and writes a chmod-0444 temp file with an atomic rename.
+
+`after-shim.cjs` now installs BOTH request-context symbols from ONE
+AsyncLocalStorage store. `waitUntil(promise, keepAliveMs)` declares the
+`x-fluid-wait-until-ms` lease monotonically, bounded by the configured
+maxDuration AND by the caller's requested window: a pg pool with a 5 s idle
+timeout asks for 6100 ms, not 300000 ms. Holding a full maxDuration lease per
+released client would have made the fix more expensive than the leak.
+
+LIVE WITNESS (real Node, six cases, all RESULT=true): CJS require resolves all
+three exports and the alias is identical; ESM import resolves; a pg-like pool
+inside a real HTTP request declares lease_ms=6100 with exactly ONE release
+listener (idempotent attach); an unsupported pool shape refuses honestly; a
+project-installed package keeps its own `geolocation` export while the lifecycle
+functions are layered; `waitUntil` outside request scope never throws and
+observes the rejection. The first harness run reported lease_ms=NaN because it
+did not load the preload the way NODE_OPTIONS does; the harness was fixed to
+`node -r ./.hive-after-shim.cjs` and the bounded lease was then witnessed.
+
+HELD, code-level (needs a roll): no live deployment serves this staged shim
+until a rolled binary carries it. The wider build/deploy speed work (measured
+profiling, parallelization, SWC, ISR) is a separate adversarial workflow, not
+claimed here. No test files. Local commit only, no push.
+
 ## 2026-12-01 - macOS peers advertise their native Litebox identity
 
 At the operator's "MacOS peers need to use litebox macos not mock/darwin". A

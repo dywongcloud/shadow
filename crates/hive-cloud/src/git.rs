@@ -7033,6 +7033,58 @@ async fn build_via_fdi(
         .await
         .map_err(|error| classify_command_failure("install command failed", install_cmd, error))?;
     }
+
+    // Native `@vercel/functions`: stage the first-party package AFTER dependency
+    // install (`npm ci` removes node_modules) and BEFORE the build (bundlers
+    // resolve imports at build time). A project-installed copy in the selected
+    // app OR the monorepo install root is never shadowed; the platform shim file
+    // is still staged so after-shim.cjs can layer the lifecycle functions.
+    // No tenant string becomes a path: every path below is platform-templated.
+    if matches!(
+        &plan.framework.primitive,
+        fluid_build::Primitive::Serverless | fluid_build::Primitive::Hybrid
+    ) && runtime_override != Some(hive_core::Runtime::Bun)
+    {
+        let depth = dir
+            .strip_prefix(&install_dir)
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "selected application {} is outside package-manager root {}",
+                    dir.display(),
+                    install_dir.display()
+                )
+            })?
+            .components()
+            .count();
+        let install_root_argument = if depth == 0 {
+            ".".to_string()
+        } else {
+            std::iter::repeat("..")
+                .take(depth)
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        require_build_session(&mut isolated)?
+            .run(
+                dir,
+                VERCEL_FUNCTIONS_STAGE_SCRIPT,
+                "stage native @vercel/functions",
+                &[
+                    VERCEL_FUNCTIONS_JS.to_string(),
+                    VERCEL_FUNCTIONS_PACKAGE_JSON.to_string(),
+                    VERCEL_FUNCTIONS_JS.to_string(),
+                    VERCEL_FUNCTIONS_INDEX_MJS.to_string(),
+                    VERCEL_FUNCTIONS_INDEX_DTS.to_string(),
+                    install_root_argument,
+                ],
+                false,
+                cloud,
+                bid,
+                build_env,
+            )
+            .await
+            .context("staging native @vercel/functions failed")?;
+    }
     let is_sveltekit = has_pkg && plan.framework.slug == "sveltekit";
     if is_sveltekit {
         let add_adapter = launcher.add_svelte_adapter();
@@ -7531,6 +7583,60 @@ done' hive-delink {} +
 /// at compile time from the crate's assets and written into each Node deployment.
 const AFTER_SHIM_JS: &str = include_str!("../assets/after-shim.cjs");
 const AFTER_SHIM_FILE: &str = ".hive-after-shim.cjs";
+
+/// First-party `@vercel/functions` compatibility module, staged NEXT TO the
+/// after shim. `after-shim.cjs` resolves `@vercel/functions` through
+/// `Module._load`: an installed package keeps all of its exports, and only its
+/// lifecycle functions are layered with the platform implementations; when the
+/// package is absent this module supplies `attachDatabasePool`/`waitUntil`.
+/// Without it, a Vercel-written app that calls `attachDatabasePool(pool)` would
+/// fail at import time on this platform.
+const VERCEL_FUNCTIONS_JS: &str = include_str!("../assets/vercel-functions.cjs");
+const VERCEL_FUNCTIONS_PACKAGE_JSON: &str =
+    include_str!("../assets/vercel-functions-package.json");
+const VERCEL_FUNCTIONS_INDEX_MJS: &str = include_str!("../assets/vercel-functions-index.mjs");
+const VERCEL_FUNCTIONS_INDEX_DTS: &str = include_str!("../assets/vercel-functions-index.d.ts");
+
+/// Staged into `node_modules/@vercel/functions` AFTER dependency install and
+/// BEFORE the build, so a bundler resolves `@vercel/functions` at build time and
+/// Node resolves it at runtime (CJS require AND ESM import). A project-installed
+/// package is NEVER shadowed: only the platform shim file is (re)written in that
+/// case, and `after-shim.cjs` layers only the lifecycle exports over it.
+const VERCEL_FUNCTIONS_STAGE_SCRIPT: &str = r#"set -eu
+stage() {
+  p=$1
+  body=$2
+  if [ -L "$p" ]; then
+    printf '%s\n' 'UNSAFE_BUILD_INPUT: platform module path may not be a symlink' >&2
+    exit 41
+  fi
+  tmp=$(mktemp .hive-stage.XXXXXX)
+  trap 'rm -f -- "$tmp"' EXIT HUP INT TERM
+  printf '%s' "$body" >"$tmp"
+  chmod 0444 "$tmp"
+  mv -f -- "$tmp" "$p"
+  trap - EXIT HUP INT TERM
+}
+stage .hive-vercel-functions.cjs "$1"
+root=$6
+if [ -e node_modules/@vercel/functions/package.json ] \
+   || [ -L node_modules/@vercel/functions ] \
+   || [ -e "$root/node_modules/@vercel/functions/package.json" ] \
+   || [ -L "$root/node_modules/@vercel/functions" ]; then
+  printf '%s\n' 'project-installed @vercel/functions preserved'
+  exit 0
+fi
+if [ -L node_modules ] || [ -L node_modules/@vercel ]; then
+  printf '%s\n' 'UNSAFE_BUILD_INPUT: node_modules path may not be a symlink' >&2
+  exit 41
+fi
+mkdir -p node_modules/@vercel/functions
+stage node_modules/@vercel/functions/package.json "$2"
+stage node_modules/@vercel/functions/index.cjs "$3"
+stage node_modules/@vercel/functions/index.mjs "$4"
+stage node_modules/@vercel/functions/index.d.ts "$5"
+printf '%s\n' 'native @vercel/functions staged'
+"#;
 
 /// The exported-app launcher (Vercel zero-config Express parity): wraps an entry module that
 /// `export default`s its app instead of binding $PORT; staged like the after shim and consumed only

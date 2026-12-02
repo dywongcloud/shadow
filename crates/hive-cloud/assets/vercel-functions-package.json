@@ -1,0 +1,15 @@
+{
+  "name": "@vercel/functions",
+  "version": "0.0.0-hive-native",
+  "description": "First-party platform implementation of the Vercel Functions lifecycle API",
+  "type": "commonjs",
+  "main": "./index.cjs",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "require": "./index.cjs",
+      "default": "./index.cjs"
+    }
+  }
+}
