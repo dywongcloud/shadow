@@ -2674,8 +2674,11 @@ pub(crate) async fn git_deploy(
         )
     })?;
     req.no_fanout = true;
+    // The body is UNTRUSTED on this hop. Only the signed mesh delegation's
+    // verified Claims.email can decide a restricted node's visibility.
+    req.admission_email = None;
     let t = tenant(&c, &headers, claims);
-    start_named_deploy(&c, &t, req, Some(expected), None).await
+    start_named_deploy(&c, &t, req, Some(expected), claims).await
 }
 
 async fn git_deploy_public(
@@ -2693,8 +2696,9 @@ async fn git_deploy_public(
             )
         })?;
         req.no_fanout = true;
+        req.admission_email = None;
         let t = tenant(&c, &headers, claims);
-        return start_named_deploy(&c, &t, req, Some(expected), None).await;
+        return start_named_deploy(&c, &t, req, Some(expected), claims).await;
     }
 
     clear_internal_orchestration_fields(&mut req);
@@ -2712,14 +2716,14 @@ pub(crate) async fn start_named_deploy(
     expected_incarnation: Option<fluid_core::ProjectIncarnation>,
     claims: Option<&crate::auth::Claims>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let admission_email = req
-        .admission_email
-        .take()
-        .or_else(|| {
-            claims
-                .map(|c| c.email.clone())
-                .filter(|email| !email.trim().is_empty())
-        });
+    // Verified claims are the ONLY authority for node visibility. Every
+    // external and internal entrypoint clears the request field; trusting it
+    // would let a client or trusted peer assert another account's allowlist
+    // entry. The field is an in-process carrier used only to mint the signed
+    // mesh delegation token for the next hop.
+    let admission_email = claims
+        .map(|c| c.email.clone())
+        .filter(|email| !email.trim().is_empty());
     req.admission_email = admission_email.clone();
     let t = t.to_string();
     let requested = req.project.clone().unwrap_or_default();
@@ -7623,16 +7627,26 @@ pub async fn fleet_function_stats(c: &Arc<CloudState>) -> Vec<fluid_compute::Fun
 /// tenant assertion instead of trusting the raw `team=` param (`gossip::team_claims`). An empty
 /// `team` yields an empty segment.
 pub(crate) fn mesh_team_qs(team: &str) -> String {
+    mesh_team_qs_with_email(team, "")
+}
+
+/// Same signed delegation, but binds the coordinator's SERVER-DERIVED verified
+/// admission email into the token. The mesh deploy receiver must read
+/// `Claims.email` from this signed token, never from the unsigned JSON body: a
+/// body field would let any trusted peer assert another account's allowlisted
+/// address. Every other mesh call keeps the empty-email wrapper above.
+pub(crate) fn mesh_team_qs_with_email(team: &str, email: &str) -> String {
     if team.is_empty() {
         return String::new();
     }
     if crate::auth::enforced() {
-        if let Ok(tok) = crate::auth::issue(
+        if let Ok(tok) = crate::auth::issue_with_email(
             "mesh-internal",
             team,
             "service",
             false,
             crate::auth::MESH_DELEGATION_TOKEN_TTL_SECS,
+            email,
         ) {
             return format!("team={team}&tok={tok}");
         }

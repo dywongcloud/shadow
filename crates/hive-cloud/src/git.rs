@@ -1330,7 +1330,7 @@ impl Drop for PlaceholderGuard {
 /// is authority passed separately by the authenticated fanout receiver; the identically-named
 /// request field is never trusted here. admission_email is the verified human email from that
 /// same authenticated mint; it is written back onto the request so placement fanout clones
-/// cannot lose it and a client-supplied field cannot spoof it.
+/// cannot lose it. The next hop re-derives it from a SIGNED mesh delegation token.
 pub async fn start_build(
     cloud: Arc<CloudState>,
     mut req: GitDeployRequest,
@@ -5429,7 +5429,10 @@ async fn fanout_remote(
         });
         dreq.build_config = build_config.clone();
         dreq.function_settings = function_settings.clone();
+        // Wire compatibility mirror only: pre-roll receivers still read the body
+        // field. New receivers CLEAR it and trust only the signed delegation below.
         let team = team.clone();
+        let admission_email = req.admission_email.clone().unwrap_or_default();
         async move {
         let route = if t.admin.is_some() { "http" } else { "iroh" };
         cloud.builds.log(bid, format!("→ {}: dispatching deploy (via {route})", t.node));
@@ -5440,7 +5443,16 @@ async fn fanout_remote(
                 .post(format!("{admin}{RUNTIME_ARTIFACT_FANOUT_PATH}"))
                 .header("x-hive-team", team.clone());
             if crate::auth::enforced() {
-                if let Ok(tok) = crate::auth::issue("mesh-internal", &team, "service", false, crate::auth::MESH_DELEGATION_TOKEN_TTL_SECS) {
+                // The verified human email crosses the hop INSIDE the signed
+                // mesh token. A body field would be unsigned authority.
+                if let Ok(tok) = crate::auth::issue_with_email(
+                    "mesh-internal",
+                    &team,
+                    "service",
+                    false,
+                    crate::auth::MESH_DELEGATION_TOKEN_TTL_SECS,
+                    &admission_email,
+                ) {
                     rb = rb.bearer_auth(tok);
                 }
             }
@@ -5464,7 +5476,7 @@ async fn fanout_remote(
                 let body = serde_json::to_vec(&dreq).unwrap_or_default();
                 let path = format!(
                     "{RUNTIME_ARTIFACT_FANOUT_PATH}?{}",
-                    crate::admin::mesh_team_qs(&team)
+                    crate::admin::mesh_team_qs_with_email(&team, &admission_email)
                 );
                 let mut iroh_result = None;
                 let mut last_failure = String::new();

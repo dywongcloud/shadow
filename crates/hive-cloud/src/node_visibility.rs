@@ -73,9 +73,14 @@ impl Principal {
 }
 
 /// Canonicalize this process's operator-set allowlist for the mesh wire record. Never logs the
-/// entries themselves. None means public; Some means restricted.
+/// entries themselves. None means public; Some means restricted. A PRESENT but wholly invalid
+/// value must fail CLOSED: returning None here would make a typo publish a hidden node to every
+/// tenant, so it advertises an empty restricted list instead and logs a WARN.
 pub fn advertised_from_env() -> Option<Vec<String>> {
     let raw = std::env::var(ENV).ok()?;
+    if raw.trim().is_empty() {
+        return None;
+    }
     let mut out: Vec<String> = Vec::new();
     for part in raw.split(',') {
         let part = part.trim();
@@ -120,7 +125,10 @@ pub fn advertised_from_env() -> Option<Vec<String>> {
         }
     }
     if out.is_empty() {
-        None
+        tracing::warn!(
+            "HIVE_NODE_VISIBLE_TO is set but has no valid entries; node is restricted to no caller"
+        );
+        Some(out)
     } else {
         tracing::info!(entries = out.len(), "node visibility allowlist configured");
         Some(out)
@@ -132,15 +140,23 @@ pub fn admits(node: &NodeInfo, principal: &Principal) -> bool {
     let Some(entries) = node.visible_to.as_ref() else {
         return true;
     };
-    if entries.is_empty() || entries.iter().any(|e| e == "*") {
+    if entries.iter().any(|e| e == "*") {
         return true;
     }
     if principal.platform_admin {
         return true;
     }
+    // Some([]) is a PRESENT, empty allowlist. It must deny, not publish: a
+    // broken operator config or a truncated wire record is not consent to
+    // make a hidden node public.
+    if entries.is_empty() {
+        return false;
+    }
     let tenant = principal
         .tenant
         .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
         .map(crate::admin::norm)
         .unwrap_or("");
     if tenant.is_empty()

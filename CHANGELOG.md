@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-02 - bind the admission email to a signed mesh token
+
+The first fanout fix carried the verified email in the request body. On the
+internal mesh receiver that body is unsigned, so a trusted peer could assert
+any allowlisted address. The coordinator now mints the short-lived mesh
+delegation with issue_with_email (HTTP bearer and the iroh query token);
+both internal receivers clear the body field and start_named_deploy derives
+the email only from verified Claims. The body field stays as a compatibility
+mirror for a pre-roll receiver. A present but invalid HIVE_NODE_VISIBLE_TO
+no longer advertises the node as public: it fails closed with a WARN, and
+Some([]) denies rather than publishes. Empty tenants are rejected before
+normalization. No push, no roll, no DNS write, no persistent /etc edit. No
+test files.
+
 ## 2026-12-02 - admission email survives redeploy fanout
 
 The first fix bound the verified email at start_named_deploy, but redeploy
