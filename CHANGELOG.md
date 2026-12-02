@@ -8561,3 +8561,11 @@ A local scripts/check-staged-secrets.mjs now scans a staged unified diff on stdi
 ## 2026-12-02 - Litebox WARN accuracy
 
 The missing-reference WARN now fires only after a successful guarded reclaim, never before a guard refusal. Its 60 s latch uses a process-relative monotonic Instant instead of wall-clock now_ms, so backward clock steps cannot suppress the next warning. No push, no roll, no DNS write, no persistent /etc edit. No test files.
+## 2026-12-02 - Staged secret scanner regex repair
+
+The staged diff scanner regexes used escaped backslashes and a private
+key pattern that required an algorithm word. A synthetic credential line,
+a quoted password and both PEM private-key spellings all returned PASS.
+The regexes now use real whitespace and quote classes, and the PEM rule
+also admits the generic spelling. Live stdin witness gates the commit.
+No push, no roll, no DNS write, no persistent /etc edit. No test files.
