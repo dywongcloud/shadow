@@ -7045,26 +7045,29 @@ async fn build_via_fdi(
         fluid_build::Primitive::Serverless | fluid_build::Primitive::Hybrid
     ) && runtime_override != Some(hive_core::Runtime::Bun)
     {
-        let depth = dir
+        // Relative path from the selected app to the install root, used ONLY to
+        // avoid shadowing a project-installed copy. Best-effort: a path shape
+        // outside the install root must not fail a build over a compat package.
+        let install_root_argument = dir
             .strip_prefix(&install_dir)
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "selected application {} is outside package-manager root {}",
-                    dir.display(),
-                    install_dir.display()
-                )
-            })?
-            .components()
-            .count();
-        let install_root_argument = if depth == 0 {
-            ".".to_string()
-        } else {
-            std::iter::repeat("..")
-                .take(depth)
-                .collect::<Vec<_>>()
-                .join("/")
-        };
-        require_build_session(&mut isolated)?
+            .ok()
+            .map(|relative| {
+                let depth = relative.components().count();
+                if depth == 0 {
+                    ".".to_string()
+                } else {
+                    std::iter::repeat("..")
+                        .take(depth)
+                        .collect::<Vec<_>>()
+                        .join("/")
+                }
+            })
+            .unwrap_or_else(|| ".".to_string());
+        // Best-effort. A staging refusal (read-only checkout, symlink guard)
+        // must not turn a working deployment into a build failure: the app may
+        // never import @vercel/functions at all, and an installed copy still
+        // works through the request-context symbol installed by after-shim.cjs.
+        if let Err(error) = require_build_session(&mut isolated)?
             .run(
                 dir,
                 VERCEL_FUNCTIONS_STAGE_SCRIPT,
@@ -7085,7 +7088,9 @@ async fn build_via_fdi(
                 &std::collections::BTreeMap::new(),
             )
             .await
-            .context("staging native @vercel/functions failed")?;
+        {
+            log(format!("WARN: native @vercel/functions staging skipped: {error:#}"));
+        }
     }
     let is_sveltekit = has_pkg && plan.framework.slug == "sveltekit";
     if is_sveltekit {
