@@ -7080,7 +7080,9 @@ async fn build_via_fdi(
                 false,
                 cloud,
                 bid,
-                build_env,
+                // Staging writes only platform-owned bytes; no tenant env is
+                // needed and none should reach a step that has no use for it.
+                &std::collections::BTreeMap::new(),
             )
             .await
             .context("staging native @vercel/functions failed")?;

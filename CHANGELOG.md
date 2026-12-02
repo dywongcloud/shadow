@@ -42,6 +42,13 @@ observes the rejection. The first harness run reported lease_ms=NaN because it
 did not load the preload the way NODE_OPTIONS does; the harness was fixed to
 `node -r ./.hive-after-shim.cjs` and the bounded lease was then witnessed.
 
+HELD, measured gap: `Module._load` intercepts CJS `require` only. A real Node
+ESM `import` of a project-installed upstream `@vercel/functions` bypasses it, so
+upstream's own implementation and its `VERCEL_URL`/`VERCEL_REGION` gate apply.
+The platform's `@vercel/request-context` symbol still supplies `waitUntil` and
+`deadline`, so upstream `waitUntil` calls keep working; closing the ESM layering
+path needs an ESM loader hook, not a CJS hook. Not claimed here.
+
 HELD, code-level (needs a roll): no live deployment serves this staged shim
 until a rolled binary carries it. The wider build/deploy speed work (measured
 profiling, parallelization, SWC, ISR) is a separate adversarial workflow, not
