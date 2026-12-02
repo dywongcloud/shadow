@@ -1518,6 +1518,7 @@ async fn dispatch_verified(
                         iat: 0,
                         exp: 0,
                         platform_admin: false,
+                        email: String::new(),
                     });
             claims.platform_admin = true;
             match op {
@@ -2199,6 +2200,7 @@ fn team_claims(path: &str) -> Option<axum::Extension<crate::auth::Claims>> {
         iat: 0,
         exp: 0,
         platform_admin: false,
+        email: String::new(),
     }))
 }
 
@@ -2217,6 +2219,7 @@ fn mesh_operator_claims() -> Option<axum::Extension<crate::auth::Claims>> {
         iat: 0,
         exp: 0,
         platform_admin: true,
+        email: String::new(),
     }))
 }
 

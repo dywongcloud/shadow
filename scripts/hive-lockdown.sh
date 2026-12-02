@@ -25,11 +25,11 @@ PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH
 # scripts/deploy-ui-fleet.sh already uses for its own host list), whenever a
 # node joins/leaves/changes IP. A hand-typed roster is exactly how this list
 # went stale the first time (6 of 12 current nodes, missing every GPU/CVM node).
-PEERS="209.23.0.183 43.166.206.175 43.172.25.45 170.106.158.151 170.106.177.140 93.188.162.67"
+PEERS="209.23.0.183 43.166.206.175 43.172.25.45 170.106.158.151 170.106.177.140 93.188.162.67 100.93.155.107"
 # Fleet nodes' PRIVATE (VPC/CCN) addresses, from `hive_private_ip=` in the same
 # inventory. A peer reaching this node over the private path arrives with this
 # source, never its public IP, so strict mode (below) must know both.
-PRIVATE_PEERS="10.0.0.8 10.0.0.10 10.0.0.12 10.0.0.14"
+PRIVATE_PEERS="10.0.0.8 10.0.0.10 10.0.0.12 10.0.0.14 100.93.155.107"
 # 50052 = llama.cpp rpc-server on the GPU nodes (ggml RPC backend, NO
 # authentication of its own -- must never be internet-reachable; peers only).
 # 50100:50999 = managed-inference llama-server endpoints (inference.rs) --

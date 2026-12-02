@@ -42,6 +42,11 @@ pub struct Claims {
     /// tokens without it deserialize to `false` (fail closed).
     #[serde(default)]
     pub platform_admin: bool,
+    /// Verified account email from the dashboard's Clerk session. Only the
+    /// internal-token-gated `/v1/token` mint writes it; service, API-key and
+    /// pre-roll tokens leave it empty and fail closed against an email allowlist.
+    #[serde(default)]
+    pub email: String,
 }
 
 /// Subject of a mesh delegation token: a fleet node acting on the mesh's behalf, minted through
@@ -125,6 +130,21 @@ pub fn issue(
     issue_with_secret(sub, tenant, role, platform_admin, ttl_secs, &key)
 }
 
+/// Mint a HUMAN session token carrying the verified account email. Only
+/// admin::mint_token calls this, behind `x-hive-internal`; a tenant never passes
+/// an email straight to a verifier.
+pub fn issue_with_email(
+    sub: &str,
+    tenant: &str,
+    role: &str,
+    platform_admin: bool,
+    ttl_secs: i64,
+    email: &str,
+) -> anyhow::Result<String> {
+    let key = secret().ok_or_else(|| anyhow::anyhow!("HIVE_JWT_SECRET not set"))?;
+    issue_with_secret_and_email(sub, tenant, role, platform_admin, ttl_secs, &key, email)
+}
+
 /// `issue` with an explicit signing secret (no env read) — the deterministic core,
 /// used by `issue` and by tests that must not touch global process env.
 pub fn issue_with_secret(
@@ -135,6 +155,18 @@ pub fn issue_with_secret(
     ttl_secs: i64,
     key: &str,
 ) -> anyhow::Result<String> {
+    issue_with_secret_and_email(sub, tenant, role, platform_admin, ttl_secs, key, "")
+}
+
+fn issue_with_secret_and_email(
+    sub: &str,
+    tenant: &str,
+    role: &str,
+    platform_admin: bool,
+    ttl_secs: i64,
+    key: &str,
+    email: &str,
+) -> anyhow::Result<String> {
     let now = chrono::Utc::now().timestamp() as usize;
     let claims = Claims {
         sub: sub.into(),
@@ -143,6 +175,7 @@ pub fn issue_with_secret(
         iat: now,
         exp: now + ttl_secs.max(1) as usize,
         platform_admin,
+        email: email.trim().to_string(),
     };
     let token = encode(
         &Header::default(),
@@ -170,7 +203,31 @@ pub fn issue_otp_satisfied(
     otp_at: u64,
 ) -> anyhow::Result<String> {
     let key = secret().ok_or_else(|| anyhow::anyhow!("HIVE_JWT_SECRET not set"))?;
-    issue_otp_satisfied_with_secret(sub, tenant, role, platform_admin, ttl_secs, otp_at, &key)
+    issue_otp_satisfied_with_secret(sub, tenant, role, platform_admin, ttl_secs, otp_at, &key, "")
+}
+
+/// OTP-satisfied human mint: carries the same verified email as issue_with_email
+/// so a 2FA login does not lose access to an email-gated node.
+pub fn issue_otp_satisfied_with_email(
+    sub: &str,
+    tenant: &str,
+    role: &str,
+    platform_admin: bool,
+    ttl_secs: i64,
+    otp_at: u64,
+    email: &str,
+) -> anyhow::Result<String> {
+    let key = secret().ok_or_else(|| anyhow::anyhow!("HIVE_JWT_SECRET not set"))?;
+    issue_otp_satisfied_with_secret(
+        sub,
+        tenant,
+        role,
+        platform_admin,
+        ttl_secs,
+        otp_at,
+        &key,
+        email,
+    )
 }
 
 /// Deterministic core with an explicit signing key (no env read), used by issue_otp_satisfied
@@ -183,6 +240,7 @@ fn issue_otp_satisfied_with_secret(
     ttl_secs: i64,
     otp_at: u64,
     key: &str,
+    email: &str,
 ) -> anyhow::Result<String> {
     #[derive(Serialize)]
     struct OtpPayload<'a> {
@@ -193,6 +251,8 @@ fn issue_otp_satisfied_with_secret(
         iat: usize,
         platform_admin: bool,
         otp_at: u64,
+        #[serde(skip_serializing_if = "str::is_empty")]
+        email: &'a str,
     }
     let now = chrono::Utc::now().timestamp() as usize;
     let payload = OtpPayload {
@@ -203,6 +263,7 @@ fn issue_otp_satisfied_with_secret(
         exp: now + ttl_secs.max(1) as usize,
         platform_admin,
         otp_at,
+        email: email.trim(),
     };
     Ok(encode(
         &Header::default(),
@@ -260,8 +321,9 @@ pub(crate) fn selftest_claim_roundtrip() {
     const TEST_KEY: &str = "hive-totp-selftest-not-a-secret";
     let now = chrono::Utc::now().timestamp() as u64;
     let plain = issue_with_secret("u1", "t1", "viewer", false, 60, TEST_KEY).unwrap_or_default();
-    let sat = issue_otp_satisfied_with_secret("u1", "t1", "viewer", false, 60, now, TEST_KEY)
-        .unwrap_or_default();
+    let sat =
+        issue_otp_satisfied_with_secret("u1", "t1", "viewer", false, 60, now, TEST_KEY, "")
+            .unwrap_or_default();
     println!("decode_preroll_ok={}", verify_with_secret(&plain, TEST_KEY).is_ok());
     println!("decode_satisfied_ok={}", verify_with_secret(&sat, TEST_KEY).is_ok());
     println!("preroll_otp_payload={:?}", otp_payload_claims(&plain));
@@ -483,6 +545,7 @@ pub fn api_key_claims(c: &crate::state::CloudState, token: &str) -> Option<Claim
         iat: now,
         exp: now + 3600,
         platform_admin: false,
+        email: String::new(),
     })
 }
 

@@ -1,5 +1,58 @@
 # Changelog
 
+## 2026-12-01 - email-gated node visibility for fc-shadow-arm
+
+At the operator's "gate access for fc-shadow-arm to three named account emails
+now, roll or push and deploy what you need". The node visibility allowlist now
+accepts `email:<verified-address>` entries. The email is NOT a request field,
+header, cookie or client assertion: `Claims.email` is a signed, serde-defaulted
+JWT claim written ONLY by the internal-token-gated `/v1/token` mint from the
+dashboard's verified Clerk session. Service, API-key, webhook, git-poll and
+pre-roll tokens leave it empty and fail closed against an email-only gate.
+
+WHAT LANDS. `auth::issue_with_email` and
+`auth::issue_otp_satisfied_with_email` keep every service-token call site on
+the old empty-email path. `admin::mint_token` passes the verified
+`TokenReq.email` into both. `node_visibility::Principal` carries email,
+`advertised_from_env` canonicalizes `email:` and bare-address entries, and
+`admits` compares them case-insensitively. The verified email is threaded from
+the deploy handler through `start_named_deploy` -> `git::start_build` ->
+`run_build` so an email-allowlisted human can both SEE and SCHEDULE onto a
+gated node; webhook, git-poll and production-recovery builds carry no email and
+remain fail-closed. Dev mode keeps its operator principal. Database and sandbox
+host selection use the same verified-claims principal. Every explicit Claims
+literal in gossip, API-key and test helpers carries the new defaulted field.
+
+For fc-shadow-arm the operator-named addresses go into the gitignored
+`ansible/inventory/hosts.ini` as a per-host `hive_node_visible_to` value and
+into a separate systemd drop-in named `zzzz-visibility.conf` on the DGX, never
+into the other session's `zzz-dgx-local.conf`. `gen-hive-lockdown.sh` refreshes
+PEERS/PRIVATE_PEERS. `hosts.ini` and any backup form stay uncommitted. No static
+fleet trust roll: the node already replicates through the witnessed HMAC hot-join,
+and the user asked for visibility gating, not a trust-allowlist change.
+
+WITNESS. Real `target/debug/hive-cloud` on loopback, JWT enforcement on,
+`HIVE_NODE_VISIBLE_TO=team-a,email:allowed@example.test`, minted tenant,
+email-allowlisted, other-email and operator tokens, and real `shadw deploy`
+from the allowlisted and other-email principals. `RUN_TS=1796190854552005000`
+gives `RESULT=True` across 32 checks: tenant allowlist and email allowlist each
+see one node; a different verified email sees zero node rows, zero anycast rows,
+zero overview nodes, zero catalog entries, empty cluster members and no hidden
+leader name; anonymous GETs 401; `/v1/mesh` emits no node names; the wire record
+carries `visible_to` and `visible_to_boot_ms`; the email-allowlisted deploy
+reaches ready and the other-email deploy is refused with `not visible` in the
+build log. Gates: `cargo check -p hive-cloud --locked` 0,
+`cargo test --workspace --locked` 0 failed, `cli-acceptance.sh` 35 passed / 0
+failed (known non-fatal /private/tmp cleanup warnings), bindings PASS
+bindings=34 layers=4 gates=35, `git diff --check` 0, ansible syntax-check for
+site, node-join, platform-only and node-join-arm-relay rc=0, 0 added non-ASCII,
+0 secrets, 0 unchecked panics, 0 test files.
+
+HELD, one-way doors: the RUNNING fleet binary carries none of these gates until
+the operator-authorized push and roll; a two-node mixed-version relay witness
+needs that roll. Public DNS A/AAAA and unauthenticated `/v1/mesh` counts remain
+unscoped by design. `aaa-finishline-closure-2026-11-16` stays OPEN.
+
 ## 2026-12-01 - native aarch64 relay-only node contract, local only
 
 At the operator's "deploy, configure and roll end to end a new shadow node+region ...

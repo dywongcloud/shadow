@@ -97,7 +97,7 @@ hive_owner_email: "ops@{{ hive_platform_domain }},dylanwong007@gmail.com"
 hive_admin_emails: "noahbladenbankers@gmail.com,dylan@simplyfi.cloud,dylan@shadw.cloud,dylan@weave.cloud,dylan@shadw.com"
 # Clerk org tenants whose MEMBERS (not just owners/admins) may run a public browser node (comma-separated).
 hive_public_node_tenants: "thoth-division"
-# Per-host opt-in: comma-separated tenant slugs, tenant:<slug>, user:<sub>, or *. Empty/unset
+# Per-host opt-in: comma-separated tenant slugs, tenant:<slug>, user:<sub>, email:<address>, or *. Empty/unset
 # keeps a node public. A restricted node stays in the mesh but is hidden and unschedulable to
 # everyone outside the list. Override on a hosts.ini line or in a group_vars file.
 hive_node_visible_to: ""

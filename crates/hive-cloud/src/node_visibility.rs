@@ -3,9 +3,10 @@
 //! store-sync, replication, owner-chain election and quorum still see it.
 //!
 //! HIVE_NODE_VISIBLE_TO is a comma-separated operator-set list on EACH node:
-//! tenant:<slug> (or a bare slug), user:<verified sub>, or * for public. Unset/empty
-//! means public. A missing visible_to on the wire is a pre-upgrade peer and means public;
-//! a present list fails CLOSED for anonymous, untagged and unknown callers. Operators see all.
+//! tenant:<slug> (or a bare slug), user:<verified sub>, email:<verified address>,
+//! or * for public. Unset/empty means public. A missing visible_to on the wire is a
+//! pre-upgrade peer and means public; a present list fails CLOSED for anonymous,
+//! untagged and unknown callers. Operators see all.
 
 use std::sync::Arc;
 
@@ -21,6 +22,7 @@ const MAX_ENTRY_BYTES: usize = 128;
 pub struct Principal {
     pub tenant: Option<String>,
     pub subject: Option<String>,
+    pub email: Option<String>,
     pub platform_admin: bool,
 }
 
@@ -41,6 +43,7 @@ impl Principal {
             Some(c) => Self {
                 tenant: Some(c.tenant.trim().to_string()),
                 subject: Some(c.sub.trim().to_string()),
+                email: (!c.email.trim().is_empty()).then(|| c.email.trim().to_ascii_lowercase()),
                 platform_admin: c.platform_admin,
             },
             None => Self::anonymous(),
@@ -53,8 +56,19 @@ impl Principal {
         Self {
             tenant: (!trimmed.is_empty()).then(|| trimmed.to_string()),
             subject: None,
+            email: None,
             platform_admin: false,
         }
+    }
+
+    /// Attach the verified human email carried by the deploy admission path. Empty or
+    /// absent email stays absent, so a service, webhook or API-key principal cannot
+    /// satisfy an email-only allowlist.
+    pub fn with_email(mut self, email: Option<String>) -> Self {
+        self.email = email
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty());
+        self
     }
 }
 
@@ -83,8 +97,17 @@ pub fn advertised_from_env() -> Option<Vec<String>> {
                 continue;
             }
             format!("user:{sub}")
+        } else if let Some(addr) = part.strip_prefix("email:") {
+            let addr = addr.trim().to_ascii_lowercase();
+            if addr.is_empty() || !addr.contains('@') {
+                continue;
+            }
+            format!("email:{addr}")
         } else if part == "*" {
             "*".to_string()
+        } else if part.contains('@') {
+            let addr = part.to_ascii_lowercase();
+            format!("email:{addr}")
         } else {
             let slug = crate::admin::norm(part);
             if slug.is_empty() {
@@ -127,11 +150,14 @@ pub fn admits(node: &NodeInfo, principal: &Principal) -> bool {
         return false;
     }
     let subject = principal.subject.as_deref().unwrap_or("").trim();
+    let email = principal.email.as_deref().unwrap_or("").trim();
     entries.iter().any(|entry| {
         if let Some(slug) = entry.strip_prefix("tenant:") {
             slug.eq_ignore_ascii_case(tenant)
         } else if let Some(sub) = entry.strip_prefix("user:") {
             !subject.is_empty() && sub == subject
+        } else if let Some(addr) = entry.strip_prefix("email:") {
+            !email.is_empty() && addr.eq_ignore_ascii_case(email)
         } else {
             entry.eq_ignore_ascii_case(tenant)
         }

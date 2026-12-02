@@ -451,7 +451,7 @@ async fn relocate_one(
         source_deployment_ids: Vec::new(),
     };
 
-    let outcome = crate::git::start_build(cloud.clone(), req, None, None).await;
+    let outcome = crate::git::start_build(cloud.clone(), req, None, None, None).await;
     match outcome {
         Ok(build_id) => {
             tracing::warn!(

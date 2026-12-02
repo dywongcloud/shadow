@@ -100,7 +100,8 @@ Environment=HIVE_ADMIN_EMAILS={{ hive_admin_emails | default('') }}
 Environment=HIVE_PUBLIC_NODE_TENANTS={{ hive_public_node_tenants | default('thoth-division') }}
 {% if hive_node_visible_to | default('', true) | trim | length > 0 %}
 # Per-node visibility allowlist. Unset means public; set means hidden and unschedulable to
-# every tenant outside the list, while the node still gossips, replicates and votes.
+# every caller outside the list. Entries are tenant slugs, verified user ids or verified account
+# emails. The node still gossips, replicates and votes.
 Environment=HIVE_NODE_VISIBLE_TO={{ hive_node_visible_to | trim }}
 {% endif %}
 Environment=HIVE_JWT_SECRET={{ vault_hive_jwt_secret }}

@@ -1328,12 +1328,14 @@ impl Drop for PlaceholderGuard {
 
 /// Starts a build and returns its id once its lifecycle reservations exist. `expected_incarnation`
 /// is authority passed separately by the authenticated fanout receiver; the identically-named
-/// request field is never trusted here.
+/// request field is never trusted here. admission_email is the verified human email from that
+/// same authenticated mint, never a request field.
 pub async fn start_build(
     cloud: Arc<CloudState>,
     mut req: GitDeployRequest,
     expected_incarnation: Option<ProjectIncarnation>,
     admission_team: Option<String>,
+    admission_email: Option<String>,
 ) -> anyhow::Result<String> {
     validate_deploy_source(&req)?;
     let id = format!("dpl-{}", &Uuid::new_v4().simple().to_string()[..10]);
@@ -1445,7 +1447,16 @@ pub async fn start_build(
     let handle = tokio::spawn(async move {
         let _completion = completion;
         let first_deploy = !project_has_deployment(&cloud, &project);
-        let result = run_build(&cloud, &bid, req, project, incarnation, first_deploy).await;
+        let result = run_build(
+            &cloud,
+            &bid,
+            req,
+            project,
+            incarnation,
+            first_deploy,
+            admission_email,
+        )
+        .await;
         if let Err(e) = result {
             let cancelled = e.downcast_ref::<BuildCancelled>().is_some()
                 || cloud.build_cancels.is_cancelled(&bid);
@@ -2421,14 +2432,20 @@ async fn run_build(
     project: String,
     incarnation: ProjectIncarnation,
     first_deploy: bool,
+    admission_email: Option<String>,
 ) -> anyhow::Result<()> {
     let admission = cloud.projects.get_exact(&project, incarnation)?;
     let team = admission.team.trim();
-    let principal = crate::node_visibility::Principal::from_team(if team.is_empty() {
-        crate::admin::UNTAGGED_TENANT
+    let principal = if !crate::auth::enforced() {
+        crate::node_visibility::Principal::operator()
     } else {
-        team
-    });
+        crate::node_visibility::Principal::from_team(if team.is_empty() {
+            crate::admin::UNTAGGED_TENANT
+        } else {
+            team
+        })
+        .with_email(admission_email)
+    };
     if !crate::node_visibility::admits(&cloud.registry.me(), &principal) {
         anyhow::bail!("this node is not visible to the project's owning tenant (HIVE_NODE_VISIBLE_TO)");
     }
@@ -11776,7 +11793,7 @@ async fn git_poll_one(cloud: &Arc<CloudState>, project: String) -> GitPollOutcom
         // deploy is not pinned to this coordinator's credential (and mints no second token).
         git_token: None,
     };
-    let build_id = match start_build(cloud.clone(), req, None, None).await {
+    let build_id = match start_build(cloud.clone(), req, None, None, None).await {
         Ok(id) => id,
         Err(e) => {
             {

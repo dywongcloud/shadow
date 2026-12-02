@@ -721,15 +721,23 @@ async fn mint_token(
     }
     let ttl = minted_token_ttl(&req.role, platform_admin);
     let issued = match otp_at {
-        Some(at) => crate::auth::issue_otp_satisfied(
+        Some(at) => crate::auth::issue_otp_satisfied_with_email(
             &req.sub,
             &req.tenant,
             &req.role,
             platform_admin,
             ttl,
             at,
+            email,
         ),
-        None => crate::auth::issue(&req.sub, &req.tenant, &req.role, platform_admin, ttl),
+        None => crate::auth::issue_with_email(
+            &req.sub,
+            &req.tenant,
+            &req.role,
+            platform_admin,
+            ttl,
+            email,
+        ),
     };
     match issued {
         Ok(token) => Json(json!({ "token": token, "expires_in": ttl })).into_response(),
@@ -2666,7 +2674,7 @@ pub(crate) async fn git_deploy(
     })?;
     req.no_fanout = true;
     let t = tenant(&c, &headers, claims);
-    start_named_deploy(&c, &t, req, Some(expected)).await
+    start_named_deploy(&c, &t, req, Some(expected), None).await
 }
 
 async fn git_deploy_public(
@@ -2685,12 +2693,12 @@ async fn git_deploy_public(
         })?;
         req.no_fanout = true;
         let t = tenant(&c, &headers, claims);
-        return start_named_deploy(&c, &t, req, Some(expected)).await;
+        return start_named_deploy(&c, &t, req, Some(expected), None).await;
     }
 
     clear_internal_orchestration_fields(&mut req);
     let t = tenant(&c, &headers, claims);
-    start_named_deploy(&c, &t, req, None).await
+    start_named_deploy(&c, &t, req, None, claims).await
 }
 
 /// Shared deploy entry for the git (`/v1/git/deploy`) and zip (`/v1/deploy/zip`) paths: assigns the
@@ -2701,7 +2709,9 @@ pub(crate) async fn start_named_deploy(
     t: &str,
     mut req: fluid_core::GitDeployRequest,
     expected_incarnation: Option<fluid_core::ProjectIncarnation>,
+    claims: Option<&crate::auth::Claims>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    let admission_email = claims.map(|c| c.email.clone());
     let t = t.to_string();
     let requested = req.project.clone().unwrap_or_default();
     let carries_canonical_name = req.no_fanout;
@@ -2865,8 +2875,14 @@ pub(crate) async fn start_named_deploy(
         }
     }
     req.project = Some(project.clone());
-    let build_id = crate::git::start_build(c.clone(), req, admitted_incarnation, Some(t.clone()))
-        .await
+    let build_id = crate::git::start_build(
+        c.clone(),
+        req,
+        admitted_incarnation,
+        Some(t.clone()),
+        admission_email,
+    )
+    .await
         .map_err(|error| (StatusCode::CONFLICT, error.to_string()))?;
     Ok(Json(json!({ "build_id": build_id, "project": project })))
 }
@@ -2963,7 +2979,7 @@ pub(crate) async fn deploy_zip(
         image_ports: None,
         git_token: None,
     };
-    start_named_deploy(&c, &t, req, None).await
+    start_named_deploy(&c, &t, req, None, claims.as_ref().map(|e| &e.0)).await
 }
 
 #[derive(serde::Deserialize)]
@@ -3053,7 +3069,7 @@ pub(crate) async fn deploy_image(
         image_ports: body.ports,
         git_token: None,
     };
-    start_named_deploy(&c, &t, req, None).await
+    start_named_deploy(&c, &t, req, None, claims.as_ref().map(|e| &e.0)).await
 }
 
 pub(crate) async fn build_get(
@@ -7868,7 +7884,13 @@ async fn project_redeploy(
                 image_spec.clone(),
                 source_ids.clone(),
             );
-            let build_id = crate::git::start_build(c.clone(), req, Some(incarnation), None)
+            let build_id = crate::git::start_build(
+                c.clone(),
+                req,
+                Some(incarnation),
+                None,
+                claims.as_ref().map(|e| e.0.email.clone()),
+            )
                 .await
                 .map_err(|error| (StatusCode::CONFLICT, format!("{error:#}")))?;
             return Ok(Json(json!({ "build_id": build_id })));
@@ -7932,7 +7954,13 @@ async fn project_redeploy(
         req.repo_url = src.repo_url.clone();
         req.branch = None;
         req.image_ref = Some(image_ref);
-        let build_id = crate::git::start_build(c.clone(), req, Some(incarnation), None)
+        let build_id = crate::git::start_build(
+                c.clone(),
+                req,
+                Some(incarnation),
+                None,
+                claims.as_ref().map(|e| e.0.email.clone()),
+            )
             .await
             .map_err(|error| (StatusCode::CONFLICT, format!("{error:#}")))?;
         return Ok(Json(json!({ "build_id": build_id })));
@@ -7949,7 +7977,13 @@ async fn project_redeploy(
         image_spec,
         source_ids,
     );
-    let build_id = crate::git::start_build(c.clone(), req, Some(incarnation), None)
+    let build_id = crate::git::start_build(
+                c.clone(),
+                req,
+                Some(incarnation),
+                None,
+                claims.as_ref().map(|e| e.0.email.clone()),
+            )
         .await
         .map_err(|error| (StatusCode::CONFLICT, format!("{error:#}")))?;
     Ok(Json(json!({ "build_id": build_id })))
@@ -8335,7 +8369,7 @@ async fn git_webhook(
             git_token: None,
         };
         let webhook_team = norm(&c.projects.team_of(&project)).to_string();
-        let build_id = crate::git::start_build(c.clone(), req, None, Some(webhook_team))
+        let build_id = crate::git::start_build(c.clone(), req, None, Some(webhook_team), None)
             .await
             .map_err(|error| {
                 tracing::warn!(project = %project, %error, "git_webhook: start_build rejected the push");
@@ -13733,7 +13767,7 @@ async fn database_create(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let cloud = c.clone();
     req.team = tenant(&c, &headers, claims.as_ref().map(|e| &e.0));
-    let visibility = crate::node_visibility::Principal::from_team(&req.team);
+    let visibility = node_view_principal(claims.as_ref().map(|e| &e.0));
     let project = req.project.clone();
     // The identity the contract will record for this create. The actor is a label, never a gate:
     // the contract's tenancy decision comes from `req.team` plus the platform's own ownership
@@ -18875,6 +18909,7 @@ mod tenant_isolation_tests {
             iat: 0,
             exp: 0,
             platform_admin: false,
+            email: String::new(),
         }
     }
 
@@ -18955,6 +18990,7 @@ mod tenant_isolation_tests {
             iat: 0,
             exp: 0,
             platform_admin: false,
+            email: String::new(),
         };
         assert!(
             !super::operator_allowed(Some(&claims), true),
@@ -18971,6 +19007,7 @@ mod tenant_isolation_tests {
             iat: 0,
             exp: 0,
             platform_admin: true,
+            email: String::new(),
         };
         assert!(super::operator_allowed(Some(&claims), true));
     }

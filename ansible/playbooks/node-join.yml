@@ -8,7 +8,8 @@
 #   2. ansible-playbook playbooks/node-join.yml -e new_node=<inventory_hostname>
 #
 # HIVE_NODE_VISIBLE_TO is rendered per host from hive_node_visible_to; a private node still joins
-# the trust allowlist and replicates, but is hidden and unschedulable outside its allowlist.
+# the trust allowlist and replicates, but is hidden and unschedulable outside its allowlist. The
+# list accepts tenant slugs, verified user ids and verified account emails.
 
 - name: Elect the live fleet roster (dead/retired hosts never enter a roll)
   hosts: platform

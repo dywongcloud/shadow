@@ -672,8 +672,11 @@ async fn create_sandbox(
     Json(b): Json<CreateReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let t = require(&c, &headers, &claims, &project)?;
-    let principal =
-        crate::node_visibility::Principal::from_claims(claims.as_ref().map(|e| &e.0));
+    let principal = if !crate::auth::enforced() {
+        crate::node_visibility::Principal::operator()
+    } else {
+        crate::node_visibility::Principal::from_claims(claims.as_ref().map(|e| &e.0))
+    };
     let plan = plan_of(&c, &t);
 
     if b.name.trim().is_empty() {
