@@ -6,7 +6,9 @@
 //! isolated, but stay schedulable as honest host-shell nodes) and meets `MEM_FLOOR_MB`. Explicit regions yield one target per region; no regions yields the capable node
 //! nearest the coordinator, the coordinator itself winning when it qualifies. An empty result means
 //! no target was chosen: the caller hosts locally, except where a hard capability need (GPU,
-//! Wasmer, a repository build) makes it refuse the deploy.
+//! Wasmer, a repository build) makes it refuse the deploy. A node advertising
+//! HIVE_NODE_VISIBLE_TO is filtered here for callers outside its allowlist; the mesh itself keeps
+//! the full roster.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -69,6 +71,7 @@ pub fn place_for_project(
     needs_runtime_artifact: bool,
     needs_build_isolation: bool,
     needs_build_toolchain: Option<&str>,
+    principal: &crate::node_visibility::Principal,
 ) -> Vec<Target> {
     let needs_interpreter = needs_interpreter.into();
     if let Some(holder) = cloud.leases.owner_of(project) {
@@ -94,6 +97,7 @@ pub fn place_for_project(
                 && runtime_artifact_ok
                 && build_isolation_ok
                 && build_toolchain_ok
+                && crate::node_visibility::admits(n, principal)
             {
                 tracing::info!(project = %project, holder = %holder, "placement: sticking with current lease holder for redeploy");
                 let target = if n.name == cloud.node_name {
@@ -126,6 +130,7 @@ pub fn place_for_project(
         needs_runtime_artifact,
         needs_build_isolation,
         needs_build_toolchain,
+        principal,
     )
 }
 
@@ -426,6 +431,7 @@ pub fn dispatch_fallbacks(
     needs_build_isolation: bool,
     needs_build_toolchain: Option<&str>,
     exclude: &[String],
+    principal: &crate::node_visibility::Principal,
 ) -> Vec<Target> {
     let needs_interpreter = needs_interpreter.into();
     let nodes = cloud.registry.nodes();
@@ -453,6 +459,7 @@ pub fn dispatch_fallbacks(
                 && n.healthy
                 && !exclude.iter().any(|x| x.eq_ignore_ascii_case(&n.name))
                 && reachable(cloud, n)
+                && crate::node_visibility::admits(n, principal)
                 && capable(
                     n,
                     is_container,
@@ -499,6 +506,7 @@ pub fn place(
     needs_runtime_artifact: bool,
     needs_build_isolation: bool,
     needs_build_toolchain: Option<&str>,
+    principal: &crate::node_visibility::Principal,
 ) -> Vec<Target> {
     let needs_interpreter = needs_interpreter.into();
     let nodes = cloud.registry.nodes();
@@ -547,7 +555,12 @@ pub fn place(
         for region in regions {
             let healthy_in_region: Vec<&NodeInfo> = nodes
                 .iter()
-                .filter(|n| n.healthy && n.region.eq_ignore_ascii_case(region) && reachable(n))
+                .filter(|n| {
+                    n.healthy
+                        && n.region.eq_ignore_ascii_case(region)
+                        && reachable(n)
+                        && crate::node_visibility::admits(n, principal)
+                })
                 .collect();
             if healthy_in_region.is_empty() {
                 continue;
@@ -600,7 +613,9 @@ pub fn place(
     let self_geo = coordinator_geo(&nodes, &me);
     let mut elig: Vec<&NodeInfo> = nodes
         .iter()
-        .filter(|n| capable(n) && reachable(n))
+        .filter(|n| {
+            capable(n) && reachable(n) && crate::node_visibility::admits(n, principal)
+        })
         .collect();
     if elig.is_empty() {
         if needs_gpu {
@@ -670,7 +685,11 @@ fn placement_blocker(
     needs_interpreter: InterpreterNeeds,
     needs_runtime_artifact: bool,
     needs_build_toolchain: Option<&str>,
+    principal: &crate::node_visibility::Principal,
 ) -> Option<String> {
+    if !crate::node_visibility::admits(n, principal) {
+        return Some("not visible to this project's tenant (HIVE_NODE_VISIBLE_TO)".to_string());
+    }
     if !n.healthy {
         return Some("unhealthy (its mesh health probe is failing)".to_string());
     }
@@ -741,6 +760,7 @@ pub fn build_placement_diagnosis(
     needs_interpreter: impl Into<InterpreterNeeds>,
     needs_runtime_artifact: bool,
     needs_build_toolchain: Option<&str>,
+    principal: &crate::node_visibility::Principal,
 ) -> BuildPlacementDiagnosis {
     let needs_interpreter = needs_interpreter.into();
     let nodes = cloud.registry.nodes();
@@ -752,7 +772,7 @@ pub fn build_placement_diagnosis(
     let mut diagnosis = BuildPlacementDiagnosis::default();
     let mut blockers: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for n in nodes.iter() {
-        if !build_isolation_capable(n, true) {
+        if !crate::node_visibility::admits(n, principal) || !build_isolation_capable(n, true) {
             continue;
         }
         diagnosis.capable_total += 1;
@@ -768,6 +788,7 @@ pub fn build_placement_diagnosis(
             needs_interpreter,
             needs_runtime_artifact,
             needs_build_toolchain,
+            principal,
         ) {
             None => diagnosis.placeable_in_region += 1,
             Some(reason) => *blockers.entry(reason).or_insert(0) += 1,
@@ -850,6 +871,8 @@ mod tests {
             backend: backend.into(),
             provider: None,
             private_addr: None,
+            visible_to: None,
+            visible_to_boot_ms: 0,
         }
     }
 

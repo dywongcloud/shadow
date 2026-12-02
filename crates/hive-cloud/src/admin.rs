@@ -764,10 +764,13 @@ async fn whoami(
 
 /// The function-region catalog built from the live mesh: each node's region under its real
 /// continent (from lat/lon), deduped across co-located nodes with a node count.
-fn build_region_catalog(c: &Arc<CloudState>) -> Value {
+fn build_region_catalog(
+    c: &Arc<CloudState>,
+    principal: &crate::node_visibility::Principal,
+) -> Value {
     use std::collections::BTreeMap;
     let mut by_continent: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
-    for n in c.registry.nodes() {
+    for n in crate::node_visibility::filter(c.registry.nodes(), principal) {
         let continent = match (n.lat, n.lon) {
             (Some(lat), Some(lon)) => hive_edge::continent_of(lat, lon).to_string(),
             _ => "Unknown".to_string(),
@@ -791,13 +794,15 @@ fn build_region_catalog(c: &Arc<CloudState>) -> Value {
     json!(out)
 }
 
-async fn region_catalog(State(c): State<Arc<CloudState>>) -> Json<Value> {
-    if let Some(leader) = c.leader_forward_target() {
-        if let Some(v) = fetch_from_host(&c, &leader, "/v1/regions/catalog", "").await {
-            return Json(v);
-        }
-    }
-    Json(build_region_catalog(&c))
+/// Node-local on purpose: the request's verified Claims decide which nodes count. A leader proxy
+/// would lose that identity, and the roster is already gossiped to every node.
+async fn region_catalog(
+    State(c): State<Arc<CloudState>>,
+    claims: Option<axum::Extension<crate::auth::Claims>>,
+) -> Json<Value> {
+    let cl = claims.as_ref().map(|e| &e.0);
+    let principal = node_view_principal(cl);
+    Json(build_region_catalog(&c, &principal))
 }
 
 async fn project_settings_get(
@@ -3739,6 +3744,18 @@ fn operator_allowed(claims: Option<&crate::auth::Claims>, enforced: bool) -> boo
         return true;
     }
     matches!(claims, Some(cl) if cl.platform_admin)
+}
+
+/// ONE principal for every tenant-facing node view: dev and platform operators see the whole
+/// roster; every other reader is scoped to the verified JWT claims, never a header or query.
+fn node_view_principal(
+    claims: Option<&crate::auth::Claims>,
+) -> crate::node_visibility::Principal {
+    if operator_allowed(claims, crate::auth::enforced()) {
+        crate::node_visibility::Principal::operator()
+    } else {
+        crate::node_visibility::Principal::from_claims(claims)
+    }
 }
 
 /// Platform-operator guard for GLOBAL (non-tenant) infrastructure mutations (WAF rules, bot policy,
@@ -8516,7 +8533,8 @@ async fn mesh_admit(
 
 /// Unauthenticated, liveness-adjacent mesh-membership probe (`/v1/mesh`): no JWT, like `/healthz`,
 /// since the watchdog polling it has none; deliberately separate from `/healthz` because liveness
-/// says nothing about mesh membership (see `MeshHealth`'s doc).
+/// says nothing about mesh membership (see `MeshHealth`'s doc). The counts stay UNSCOPED: a hidden
+/// node still contributes to quorum and the watchdog, and this route emits no node names.
 async fn mesh_health(State(c): State<Arc<CloudState>>) -> Json<Value> {
     Json(json!(c.mesh_health()))
 }
@@ -8566,6 +8584,7 @@ async fn admin_placement(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
+    let principal = crate::node_visibility::Principal::operator();
     let diag = crate::schedule::build_placement_diagnosis(
         &c,
         &regions,
@@ -8574,6 +8593,7 @@ async fn admin_placement(
         false,
         flag(q.runtime_artifact.as_ref()),
         q.toolchain.as_deref(),
+        &principal,
     );
     Ok(Json(json!(diag)))
 }
@@ -8626,12 +8646,24 @@ async fn overview(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let cl = claims.as_ref().map(|e| &e.0);
     require_auth_read(cl)?;
+    let principal = node_view_principal(cl);
+    let visible = crate::node_visibility::filter(c.registry.nodes(), &principal);
+    let mut visible_regions: Vec<String> = visible
+        .iter()
+        .map(|n| n.region.clone())
+        .filter(|r| !r.is_empty())
+        .collect();
+    visible_regions.sort();
+    visible_regions.dedup();
+    let self_visible = crate::node_visibility::admits(&c.registry.me(), &principal);
+    let self_name = if self_visible { c.node_name.clone() } else { String::new() };
+    let self_region = if self_visible { c.region.clone() } else { String::new() };
     if !operator_allowed(cl, crate::auth::enforced()) {
         return Ok(Json(json!({
-            "node": c.node_name,
-            "region": c.region,
-            "regions": c.registry.regions(),
-            "nodes": c.registry.nodes().len(),
+            "node": self_name,
+            "region": self_region,
+            "regions": visible_regions,
+            "nodes": visible.len(),
             "control_plane": {
                 "last_gossip_ms": c.last_gossip_ms(),
                 "degraded": c.control_plane_degraded(crate::state::CP_DEGRADED_TTL_MS),
@@ -8731,7 +8763,12 @@ pub(crate) async fn nodes(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let cl = claims.as_ref().map(|e| &e.0);
     require_auth_read(cl)?;
-    let list = c.registry.nodes();
+    let principal = node_view_principal(cl);
+    let list = if operator_allowed(cl, crate::auth::enforced()) {
+        c.registry.nodes()
+    } else {
+        crate::node_visibility::filter(c.registry.nodes(), &principal)
+    };
     if operator_allowed(cl, crate::auth::enforced()) {
         let full: Vec<Value> = list
             .iter()
@@ -8754,9 +8791,25 @@ async fn cluster_status(
     State(c): State<Arc<CloudState>>,
     claims: Option<axum::Extension<crate::auth::Claims>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    require_auth_read(claims.as_ref().map(|e| &e.0))?;
-    let members: Vec<String> = c.registry.nodes().into_iter().map(|n| n.id).collect();
-    Ok(Json(json!(c.cluster.status(members))))
+    let cl = claims.as_ref().map(|e| &e.0);
+    require_auth_read(cl)?;
+    let principal = node_view_principal(cl);
+    let members: Vec<String> = crate::node_visibility::filter(c.registry.nodes(), &principal)
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    let mut status = c.cluster.status(members);
+    if !operator_allowed(cl, crate::auth::enforced()) {
+        let leader_visible = status
+            .members
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(&status.leader));
+        if !leader_visible {
+            status.leader.clear();
+            status.is_leader = false;
+        }
+    }
+    Ok(Json(json!(status)))
 }
 
 /// Anycast routing table: every node with latency and health, the node this edge would route a
@@ -8764,11 +8817,21 @@ async fn cluster_status(
 /// deployment hosts it actually serves (this node's local ones plus peers' via `peer_routes`;
 /// absent = standby), independent of the single anycast pick. Operators (and dev mode) get the full
 /// node records; every other reader gets [`non_operator_node_view`] plus `latency_ms` (latency is
-/// not addressing), so this route never hands out what `/v1/nodes` withholds.
+/// not addressing), so this route never hands out what `/v1/nodes` withholds. A node outside the
+/// reader's allowlist is absent from the table, the selected pick and the serving map; the mesh
+/// still routes through it internally.
 async fn anycast_table(
     State(c): State<Arc<CloudState>>,
     claims: Option<&crate::auth::Claims>,
 ) -> Json<Value> {
+    let operator = operator_allowed(claims, crate::auth::enforced());
+    let principal = node_view_principal(claims);
+    let table_nodes = if operator {
+        c.registry.routing_table()
+    } else {
+        crate::node_visibility::filter(c.registry.routing_table(), &principal)
+    };
+    let visible_names: Vec<String> = table_nodes.iter().map(|n| n.name.clone()).collect();
     let selected = c.registry.anycast(Some(&c.region));
     use std::collections::{HashMap, HashSet};
     let mut serving: HashMap<String, HashSet<String>> = HashMap::new();
@@ -8789,14 +8852,15 @@ async fn anycast_table(
                 .insert(sub.clone());
         }
     }
-    let serving_counts: HashMap<String, usize> =
-        serving.iter().map(|(k, v)| (k.clone(), v.len())).collect();
-    let table = if operator_allowed(claims, crate::auth::enforced()) {
-        json!(c.registry.routing_table())
+    let serving_counts: HashMap<String, usize> = serving
+        .iter()
+        .filter(|entry| operator || visible_names.iter().any(|v| v == entry.0))
+        .map(|(k, v)| (k.clone(), v.len()))
+        .collect();
+    let table = if operator {
+        json!(&table_nodes)
     } else {
-        let rows: Vec<Value> = c
-            .registry
-            .routing_table()
+        let rows: Vec<Value> = table_nodes
             .iter()
             .map(|n| {
                 let mut row = non_operator_node_view(n, node_connectivity(&c, n));
@@ -8806,9 +8870,29 @@ async fn anycast_table(
             .collect();
         json!(rows)
     };
+    let selected_name = if operator {
+        selected.as_ref().map(|n| n.name.clone())
+    } else {
+        selected
+            .as_ref()
+            .filter(|n| crate::node_visibility::admits(n, &principal))
+            .map(|n| n.name.clone())
+            .or_else(|| {
+                table_nodes
+                    .iter()
+                    .find(|n| n.healthy && n.region.eq_ignore_ascii_case(&c.region))
+                    .map(|n| n.name.clone())
+            })
+            .or_else(|| {
+                table_nodes
+                    .iter()
+                    .find(|n| n.healthy)
+                    .map(|n| n.name.clone())
+            })
+    };
     Json(json!({
         "region": c.region,
-        "selected": selected.as_ref().map(|n| n.name.clone()),
+        "selected": selected_name,
         "table": table,
         "serving": serving_counts,
     }))
@@ -13649,6 +13733,7 @@ async fn database_create(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let cloud = c.clone();
     req.team = tenant(&c, &headers, claims.as_ref().map(|e| &e.0));
+    let visibility = crate::node_visibility::Principal::from_team(&req.team);
     let project = req.project.clone();
     // The identity the contract will record for this create. The actor is a label, never a gate:
     // the contract's tenancy decision comes from `req.team` plus the platform's own ownership
@@ -13694,13 +13779,27 @@ async fn database_create(
         .map(str::trim)
         .filter(|r| !r.is_empty())
         .map(str::to_string);
-    let admissible = |node: &str| crate::databases::db_host_admissible(&c, node);
+    let admissible = |node: &str| {
+        crate::databases::db_host_admissible(&c, node)
+            && crate::node_visibility::admits_node(&c, node, &visibility)
+    };
     let mut host_node: Option<String> = requested_region
         .as_deref()
         .and_then(|region| {
             let regions = [region.to_string()];
-            crate::schedule::place(&c, &regions, true, true, false, false, false, false, None)
-                .into_iter()
+            crate::schedule::place(
+                &c,
+                &regions,
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                None,
+                &visibility,
+            )
+            .into_iter()
                 .next()
                 .map(|t| t.node)
         })
@@ -13718,8 +13817,19 @@ async fn database_create(
             host_node = Some(c.node_name.clone());
         } else {
             host_node =
-                crate::schedule::place(&c, &[], true, true, false, false, false, false, None)
-                    .into_iter()
+                crate::schedule::place(
+                    &c,
+                    &[],
+                    true,
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    &visibility,
+                )
+                .into_iter()
                     .map(|t| t.node)
                     .find(|node| admissible(node));
             if let Some(node) = &host_node {
@@ -13739,6 +13849,12 @@ async fn database_create(
         );
         c.node_name.clone()
     });
+    if !crate::node_visibility::admits_node(&c, &host_node, &visibility) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "no visible node can host this database".into(),
+        ));
+    }
     let mut local_req = req.clone();
 
     if host_node != c.node_name {

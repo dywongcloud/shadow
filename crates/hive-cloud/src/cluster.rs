@@ -327,6 +327,8 @@ mod tests {
             backend: hive_core::backend_kind::MOCK.into(),
             provider: None,
             private_addr: None,
+            visible_to: None,
+            visible_to_boot_ms: 0,
         }
     }
 

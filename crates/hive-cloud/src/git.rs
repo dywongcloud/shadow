@@ -2422,7 +2422,16 @@ async fn run_build(
     incarnation: ProjectIncarnation,
     first_deploy: bool,
 ) -> anyhow::Result<()> {
-    cloud.projects.get_exact(&project, incarnation)?;
+    let admission = cloud.projects.get_exact(&project, incarnation)?;
+    let team = admission.team.trim();
+    let principal = crate::node_visibility::Principal::from_team(if team.is_empty() {
+        crate::admin::UNTAGGED_TENANT
+    } else {
+        team
+    });
+    if !crate::node_visibility::admits(&cloud.registry.me(), &principal) {
+        anyhow::bail!("this node is not visible to the project's owning tenant (HIVE_NODE_VISIBLE_TO)");
+    }
     let region = &cloud.region;
     let region_label = region_label(region);
     let log = |s: String| cloud.builds.log(bid, s);
@@ -2547,6 +2556,7 @@ async fn run_build(
             !known_container,
             needs_build_isolation,
             known_build_toolchain,
+            &principal,
         );
         let build_diagnosis = crate::schedule::build_placement_diagnosis(
             cloud,
@@ -2559,6 +2569,7 @@ async fn run_build(
             },
             !known_container,
             known_build_toolchain,
+            &principal,
         );
         if needs_build_isolation && targets.is_empty() && build_diagnosis.capable_total == 0 {
             let settings_prove_repository_commands =
@@ -2649,6 +2660,7 @@ async fn run_build(
                 needs_build_isolation,
                 known_build_toolchain,
                 &[],
+                &principal,
             );
             if let Some(first) = fallbacks.first() {
                 log(format!(
@@ -2757,6 +2769,7 @@ async fn run_build(
                         needs_build_isolation,
                         known_build_toolchain,
                         &names,
+                        &principal,
                     );
                     let max = dispatch_fallback_max().min(fallbacks.len());
                     if fallbacks.is_empty() {
@@ -4920,6 +4933,7 @@ async fn run_build(
             true,
             true,
             tail_build_toolchain,
+            &principal,
         );
         if targets
             .iter()

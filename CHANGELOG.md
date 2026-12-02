@@ -1,5 +1,83 @@
 # Changelog
 
+## 2026-12-01 - node visibility allowlist, local implementation
+
+At the operator's "a node can join the network but only be accessible/visible
+by a white listed set of users ... still contribute ... not scheduleable or
+visible ... via env var ... reflect in the ansible playbooks/provisioning
+scripts". ONE bounded low-effort adversarial gm workflow
+(`wf_44a88b90-d3c`) mapped four surfaces (node listings, placement, gossip
+wire, ansible) and ran two independent refuters per derived claim. It was
+stopped at 19 of 20 refutations with one correctness refuter outstanding and
+NO synthesis; the workflow is a derivation input, not the witness. Two
+refutations killed the "field-only" and "unit-template-only" claims, so the
+implementation filters EVERY tenant-facing node surface and uses a
+boot-generation marker instead of a monotone capability refill.
+
+WHAT LANDS. `HIVE_NODE_VISIBLE_TO` is a per-node, comma-separated list of
+tenant slugs, `tenant:<slug>`, `user:<verified-sub>`, or `*`. Unset or
+empty means public. `crates/hive-cloud/src/node_visibility.rs` owns the ONE
+fail-closed predicate `admits(node, principal)` plus `filter` and
+`admits_node`. A principal comes from verified JWT claims, a platform
+operator, or the server-derived `ProjectSettings.team`, never from
+`x-hive-team`, `?local=true`, `ANON_TENANT` or `UNTAGGED_TENANT`.
+`NodeInfo` carries `#[serde(default)] visible_to: Option<Vec<String>>` and
+`visible_to_boot_ms`. A missing field is a pre-upgrade peer and means public;
+a present list fails closed. `keep_gained_capabilities` retains a missing
+allowlist ONLY for an older/equal boot generation, so a stale relay through a
+pre-upgrade peer cannot un-advertise a restriction while a fresh boot can
+legitimately change or clear it. `registry.nodes()` is NEVER filtered:
+gossip, store-sync REGISTRY/MERGE_STORES, replication fan-out, owner chain and
+quorum still see every node.
+
+Tenant-facing reads now share one principal helper and filter row-level views:
+`/v1/nodes`, `/v1/anycast` (table, selected and serving), `/v1/overview`
+(including self name/region and region list), `/v1/regions/catalog` (now
+node-local so verified claims are not lost to a leader proxy), and
+`/v1/cluster` (members plus hidden leader name). `/v1/mesh` stays an
+unauthenticated liveness probe with unscoped counts and ZERO node names.
+Placement asks the same predicate in `place`, `place_for_project` lease
+stickiness, `dispatch_fallbacks`, `build_placement_diagnosis` and
+`placement_blocker`; `run_build` refuses a local or no-fanout build on a
+hidden node before any work, and database and sandbox creation filter their
+host candidates and local fallback. Operators see the whole roster.
+
+Ansible: `hive_node_visible_to` defaults to empty in
+`inventory/group_vars/all/vars.yml`; the hive-node unit template emits
+`HIVE_NODE_VISIBLE_TO` only when a per-host/group override is non-empty. Both
+unit rendering sites use that one template. `hosts.ini.example`,
+`ansible/README.md` and `playbooks/node-join.yml` document the per-host
+opt-in. `hosts.ini` and any backup form stay gitignored and uncommitted.
+
+WITNESS. Real `target/debug/hive-cloud` on loopback, JWT enforcement on,
+throwaway data dir, `HIVE_NODE_VISIBLE_TO=team-a`, freshly minted team-a,
+team-b and operator tokens, and real `shadw deploy --follow` from both
+tenants. `RUN_TS=1796181604695615000`:
+`RESULT=True` with all 27 checks true, including `anon_nodes_401`,
+`anon_anycast_401`, `nodes_a_one`, `nodes_b_zero`, `nodes_op_one`,
+`wire_has_allowlist`, `wire_has_boot_ms`, `anycast_b_zero`,
+`overview_b`, `catalog_b`, `cluster_b`, `mesh_no_names`,
+`deploy_allowlisted_ready`, `deploy_hidden_refused` and
+`refusal_in_build_log`. The allowlisted project reaches ready; the
+non-allowlisted build logs the typed refusal. Ansible template rendering with
+a dummy inventory gives `RESTRICTED_HAS_LINE=True`,
+`PUBLIC_OMITS_LINE=True`, `RESULT=True`; `ansible-playbook --syntax-check`
+for site, node-join and platform-only is 0. Gates on the final tree:
+`cargo check -p hive-cloud --locked` 0, `cargo test --workspace --locked`
+0 failed, `scripts/cli-acceptance.sh` 35 passed / 0 failed (known non-fatal
+/private/tmp cleanup warnings), `check-contract-bindings.py --check` PASS
+bindings=34 layers=4 gates=35, `git diff --check` 0, 0 added non-ASCII,
+0 added secrets, 0 unchecked panics, 0 test files.
+
+HELD, one-way doors: no push, no roll, no DNS write. The RUNNING fleet binary
+carries none of these gates; a roll needs a fresh operator word. The
+whole-region AAA failover drill stays unwitnessed, so
+`aaa-finishline-closure-2026-11-16` and its pending rows are NOT closed. A
+two-node mixed-version relay witness and a live fleet node with the env var
+set are also roll-gated. Public DNS A/AAAA answers and unauthenticated
+`/v1/mesh` counts remain unscoped BY DESIGN: they are transport/liveness,
+not a per-user node listing. Local commit only.
+
 ## 2026-12-01 - build-speed adversarial swarm: no admissible speedup
 
 At the operator's "hyper optimize and improve the speed of our build/deployment

@@ -165,6 +165,16 @@ pub struct NodeInfo {
     /// folded into `iroh_addr`/`public_ip`. `None` = never a private dial target.
     #[serde(default)]
     pub private_addr: Option<String>,
+    /// Operator-set allowlist for this node: tenant slugs, `tenant:<slug>`, `user:<sub>`, or `*`.
+    /// `None` (unset, empty, or a pre-upgrade peer) means PUBLIC; `Some` means restricted and
+    /// fails CLOSED for anonymous/untagged callers. It never removes the node from the mesh.
+    #[serde(default)]
+    pub visible_to: Option<Vec<String>>,
+    /// Boot generation of `visible_to`. A relayed copy through a pre-upgrade peer omits both
+    /// fields, so a stale relay carries 0 and cannot un-advertise a restriction. A fresh boot
+    /// carries a newer stamp and may legitimately change or clear the allowlist.
+    #[serde(default)]
+    pub visible_to_boot_ms: u64,
 }
 
 /// Great-circle distance (km) between two lat/lon points — for "nearest node".
@@ -828,6 +838,15 @@ impl NodeRegistry {
         if peer.artifact_transfer_protocol.is_none() {
             peer.artifact_transfer_protocol = existing.artifact_transfer_protocol;
         }
+        // A visibility allowlist is NOT a capability: it can legitimately clear on a fresh boot.
+        // Only a stale relay (older/equal boot generation) may refill a missing allowlist. A
+        // pre-upgrade peer omits both fields, so its zero stamp can never un-advertise one.
+        if peer.visible_to_boot_ms <= existing.visible_to_boot_ms {
+            if peer.visible_to.is_none() {
+                peer.visible_to = existing.visible_to.clone();
+            }
+            peer.visible_to_boot_ms = existing.visible_to_boot_ms;
+        }
     }
 
     /// All nodes (self first), with stale peers (>30s) dropped.
@@ -921,6 +940,8 @@ mod tests {
             backend: String::new(),
             provider: None,
             private_addr: None,
+            visible_to: None,
+            visible_to_boot_ms: 0,
         }
     }
 

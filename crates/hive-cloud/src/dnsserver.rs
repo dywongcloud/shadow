@@ -946,6 +946,8 @@ mod tests {
             backend: String::new(),
             provider: None,
             private_addr: None,
+            visible_to: None,
+            visible_to_boot_ms: 0,
         }
     }
 

@@ -21,6 +21,9 @@ sj-example  ansible_host=203.0.113.21 ansible_user=root hive_name=fc-example3 hi
 ansible_python_interpreter=/usr/bin/python3
 # comma-separated hive_name values, most-preferred first (crates/hive-cloud/src/cluster.rs control_plane_owner)
 hive_cp_owner_chain=fc-example1,fc-example2,fc-example3
+# Per-host opt-in: hive_node_visible_to=team-a,team-b or user:<id> hides ONE node from every
+# tenant outside the list. Empty/unset keeps it public; the node still replicates and votes.
+# Example: bkk-example ... hive_node_visible_to=team-a
 
 # One headless browser node per host (playbooks/browser-nodes.yml, roles/hive_browser_node); the playbook and the role's hive_browser_node_allowed both assert the membership
 [browser_nodes]

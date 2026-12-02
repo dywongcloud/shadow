@@ -43,6 +43,11 @@ this fleet actually runs with; it is not exhaustive -- grep
 `crates/hive-cloud/src/*.rs` for `std::env::var("HIVE_` for the full set the
 codebase recognizes if you need something not templated here.
 
+`hive_node_visible_to` is the per-host visibility allowlist. Set it to
+`tenant-a,tenant-b`, `user:<verified-sub>` or `*` on a hosts.ini line; empty
+leaves the node public. The unit template emits `HIVE_NODE_VISIBLE_TO` and the
+node still joins gossip, store-sync, replication and quorum.
+
 ## Deploy the whole fleet from scratch
 
 ```bash

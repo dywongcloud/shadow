@@ -89,6 +89,7 @@ mod meshwatch;
 mod metrics;
 mod microfrontends;
 mod microfrontends_api;
+mod node_visibility;
 mod notifications;
 mod persist;
 mod prewarm;
@@ -1205,6 +1206,8 @@ async fn async_main() -> anyhow::Result<()> {
             .map(|v| v.trim().to_lowercase())
             .filter(|v| !v.is_empty()),
         private_addr: resolve_private_addr(),
+        visible_to: crate::node_visibility::advertised_from_env(),
+        visible_to_boot_ms: crate::restart_audit::started_ms(),
     };
     tracing::info!(
         cores = cap.0, mem_mb = cap.1, disk_gb = cap.2, backend = %backend_name,

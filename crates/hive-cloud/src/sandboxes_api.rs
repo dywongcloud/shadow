@@ -500,13 +500,20 @@ pub(crate) fn refused_envelope(status: StatusCode, body: &str) -> Vec<u8> {
 /// one whose gossiped `backend` passes `sandbox_exec_capable` (the predicate of
 /// `PlatformSandboxProvider::local_exec_capable`), ordered same region first, then by name, so
 /// retries and every observer agree.
-fn capable_peers(c: &Arc<CloudState>) -> Vec<String> {
+fn capable_peers(
+    c: &Arc<CloudState>,
+    principal: &crate::node_visibility::Principal,
+) -> Vec<String> {
     let mut candidates: Vec<(bool, String)> = c
         .registry
         .nodes()
         .into_iter()
         .filter(|n| {
-            !n.is_self && n.name != c.node_name && n.healthy && sandbox_exec_capable(&n.backend)
+            !n.is_self
+                && n.name != c.node_name
+                && n.healthy
+                && sandbox_exec_capable(&n.backend)
+                && crate::node_visibility::admits(n, principal)
         })
         .map(|n| (n.region != c.region, n.name))
         .collect();
@@ -665,6 +672,8 @@ async fn create_sandbox(
     Json(b): Json<CreateReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let t = require(&c, &headers, &claims, &project)?;
+    let principal =
+        crate::node_visibility::Principal::from_claims(claims.as_ref().map(|e| &e.0));
     let plan = plan_of(&c, &t);
 
     if b.name.trim().is_empty() {
@@ -735,7 +744,9 @@ async fn create_sandbox(
 
     let id = crate::sandboxes_platform::mint_sandbox_id();
 
-    if c.sandboxes.local_exec_capable() {
+    if c.sandboxes.local_exec_capable()
+        && crate::node_visibility::admits(&c.registry.me(), &principal)
+    {
         let rec = c
             .sandboxes
             .create_sandbox_with_id(&t, &project, &id, input)
@@ -747,7 +758,7 @@ async fn create_sandbox(
         return Ok(Json(json!(masked_sandbox(rec))));
     }
 
-    let candidates = capable_peers(&c);
+    let candidates = capable_peers(&c, &principal);
     if candidates.is_empty() {
         return Err(sandbox_err(SandboxError::NoCapableNode(format!(
             "no healthy node advertises an exec-capable sandbox backend (firecracker|litebox); this node ({}) runs backend={} — the create was applied nowhere",

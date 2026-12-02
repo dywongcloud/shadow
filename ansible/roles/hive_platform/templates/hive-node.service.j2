@@ -98,6 +98,11 @@ Environment=HIVE_HEALTH_FAIL_THRESHOLD={{ hive_health_fail_threshold | default(2
 Environment=HIVE_OWNER_EMAIL={{ hive_owner_email }}
 Environment=HIVE_ADMIN_EMAILS={{ hive_admin_emails | default('') }}
 Environment=HIVE_PUBLIC_NODE_TENANTS={{ hive_public_node_tenants | default('thoth-division') }}
+{% if hive_node_visible_to | default('', true) | trim | length > 0 %}
+# Per-node visibility allowlist. Unset means public; set means hidden and unschedulable to
+# every tenant outside the list, while the node still gossips, replicates and votes.
+Environment=HIVE_NODE_VISIBLE_TO={{ hive_node_visible_to | trim }}
+{% endif %}
 Environment=HIVE_JWT_SECRET={{ vault_hive_jwt_secret }}
 Environment=HIVE_INTERNAL_TOKEN={{ vault_hive_internal_token }}
 {% if vault_stripe_secret_key %}
