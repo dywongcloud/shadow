@@ -1,5 +1,54 @@
 # Changelog
 
+## 2026-12-01 - adversarial multi-writer derivation: zero admissible claims
+
+At the operator's request to "modify/revise the p2p network and cooperative
+verifiable database to include support for multi writers/multi writing ... get
+us across the AAA finish line end to end". A bounded adversarial gm workflow
+(`wf_7a3d1a3b-239`, three lenses derive, then three independent refuters per
+claim) ran against the live code. RESULT: 0 of 6 derived claims survived the
+`>=2 of 3 non-refutations` bar; all 18 refute votes recorded `refuted=true`.
+This is a NEGATIVE witness, not a fix, and does not close the AAA parent row.
+
+WHAT THE REFUTATIONS ESTABLISH, each with a file:line counterexample:
+
+* There is no single writer gate to relax. Request-path mutations are forwarded
+  to the strict owner by `admin_ingress`, while background jobs ask
+  `leadership::may_act`; `is_control_plane_leader()` begins serving writes the
+  instant ownership flips, before tenure/quorum. A shared predicate built on
+  either one splits the writer.
+* Wholesale adoption already has ONE shared predicate,
+  `OwnerSource::may_adopt_wholesale_from`, asked by both follower-pull and
+  promotion-reconcile. A backup owner that passes `may_act` is deliberately
+  refused wholesale; replacing that gate would let a stale fork overwrite
+  fleet-wide secrets.
+* Six `MERGE_STORES` are ALREADY multi-writer, row by row, with per-row
+  `updated_ms`, permanent tombstones and CAS. Only wholesale-replace stores are
+  single-writer. Misclassifying either direction loses admitted rows.
+* The contract oplog's dense global `seq` and prev-hash chain DETECT a fork
+  (`Replica::merge` Fork, `verify_chain` BrokenChain, `adjudicate_equivocation`
+  Dishonest) rather than encode one writer; the writer lives in the engine's
+  shard lock. Two appenders at the same seq produce two valid inclusion proofs
+  with divergent `log_head`, with no consensus-free winner: Vitra has NO
+  consensus and NO bond model, and an operator picking a head is an agreement
+  step the design forbids.
+* `HIVE_CP_VOTERS` defaults to empty, and `quorum_required` then exempts a
+  backup owner from any voter majority. A conjunction that admits two writers
+  under two ownership terms weakens voter quorum and the forwarded-only epoch
+  fence simultaneously.
+* The AAA parent row is still pending with 641 open rows; whole-region
+  withdrawal/recovery has NO live witness (the 2026-12-01 drill was a bounded
+  NEGATIVE witness: DNS answers did not move, `NEW_GATE_LITERAL_count=0`, no
+  roll). DNS writes, mesh isolation, the shared-primitive code roll and the
+  two-binary DevHub roll are production one-way doors needing a fresh word.
+
+CONSEQUENCE: no local-only multi-writer source change is admissible on this
+evidence. Claiming "AAA finish line end to end" from a local receipt would
+falsely resolve 641 rows. No push, no roll, no DNS write, no test files; the
+workflow agents' JSON counterexamples in `tmp/` are evidence and are NOT
+committed. Held for a fresh operator word: whole-region failover drill, the
+shared-primitive roll, `HIVE_IMMUTABLE_GENERATION_FANOUT=1`, the DevHub roll.
+
 ## 2026-12-01 - native attachDatabasePool and @vercel/functions support
 
 At the operator's request to "implement native support for attachDatabasePool(pool)
