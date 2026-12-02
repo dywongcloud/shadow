@@ -1,5 +1,42 @@
 # Changelog
 
+## 2026-12-01 - native aarch64 relay-only node contract, local only
+
+At the operator's "deploy, configure and roll end to end a new shadow node+region ...
+running litebox ... linux arm virtual machine on a DGX Spark ... relayed ...
+ingress cannot rely on a public ipv4", with the additions that BuildExecutor must be
+a probed capability, databases schedulable/resolvable to this host, build artifacts
+cleaned, and GPU inference deployable as a project.
+
+Live against ubuntu@100.93.155.107 (Tailscale CGNAT, ~/.ssh/bill/bill): aarch64
+Ubuntu 24.04, 8 cores, 11 GiB RAM, 77 GiB disk, TUN present, NO /dev/kvm, NO GPU.
+Built the controller NATIVELY (release 11m58s, rc=0, 151864656 bytes ELF ARM
+aarch64) plus a static cell agent with no PT_INTERP. Rustup, Node 24 arm64 (SHA-256
+verified) and all apt prerequisites installed. Fetched the pinned Litebox sha by
+explicit sha fetch (a plain clone says "reference is not a tree"), applied all three
+fleet patches, added one first-party aarch64 build fix, and built the runner
+(16970320 bytes). Reclaimed Cargo intermediates with a blast-radius guard
+(8521 -> 5439 MiB used) while retaining both binaries and the runner.
+
+HELD, with cause: hive-cloud --litebox-probe FAILS on aarch64 ("libc.so.6: failed
+to map segment from shared object"), matching PATCHES.md:431 "aarch64 branches are
+unbuilt" and the x86_64-only check_trampoline_magic in litebox_shim_linux. With
+HIVE_LITEBOX_VERIFIED unset, Linux boot selects MockBackend, which runs tenant
+commands on the HOST SHELL, so no service was started, no roll, no push, no DNS
+write, no tenant state mutation. BuildExecutor needs a NEW reviewed digest-pinned
+aarch64 gVisor base (00-preflight.yml hard-asserts x86_64); databases need a proven
+public/IP6 address plus a DB-zone answer before db_host_admissible admits (Seer
+delegates only names with >= TWO proven nameservers); no GPU is exposed so
+detect_gpus returns 0 and GPU functions are refused, but inference IS already
+deployable as a PROJECT via HIVE_INFERENCE_URL. Do NOT fake any of these with
+HIVE_GPUS, an invented digest, or a stranded database.
+
+Gates: check-contract-bindings.py --check PASS bindings=34 layers=4 gates=35;
+git diff --check clean; ansible-playbook --syntax-check rc=0 (6 plays); bash -n
+PASS; YAML parse PASS; git apply --check PASS; all new files ASCII-only.
+Evidence: docs/arm-relay-shadow-node-2026-12-01.md. Local commits only: f6e2bd6c8c
+and this entry. No test files.
+
 ## 2026-12-01 - node visibility allowlist, local implementation
 
 At the operator's "a node can join the network but only be accessible/visible
