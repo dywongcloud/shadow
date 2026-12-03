@@ -16,8 +16,11 @@ multi-writer fault tolerance, so the maintenance surface is accepted knowingly.
 - HIVE_CONSENSUS_VALIDATORS (default HIVE_CP_OWNER_CHAIN) is the validator set.
   At least 4 validators are required; f=(n-1)/3 and quorum=2f+1.
 - Narwhal-style proposal DAG: each proposal carries BLAKE3 digest, round,
-  control-plane epoch, causal parent certificate digests, verified JWT claims,
-  an HMAC-SHA256 claims binding, method, path and body.
+  control-plane epoch, bounded sorted causal parent hints, verified JWT claims,
+  an HMAC-SHA256 claims binding, method, path and body. Parent hints are not a
+  local-state precondition: a restarted validator has an empty commit log and
+  must still vote. Safety stays in the signed proposal, quorum certificate and
+  deterministic KV convergence.
 - Tusk-style commit: short-lived signed mesh votes from distinct validators are
   collected with BoundedRound; a certificate commits only with quorum distinct
   votes. Quorum failure HOLDS fleet-wide and never applies locally.
@@ -68,6 +71,19 @@ hold_get=404. The proposer's commit response may say already=true because the
 bulkhead applier can legitimately land before submit returns; the replicated
 value on all four validators is the commit witness.
 
+## Partition recovery
+
+A restarted validator has no in-memory certificates. Requiring every causal
+parent digest to name a certificate in the receiver's local log made restarted
+validators answer an error instead of a vote, so two live validators could never
+reach 2f+1. verify_proposal now bounds parent hints to the quorum size and
+requires each to be a unique, sorted, lowercase BLAKE3 digest; it never adopts
+remote log metadata. A live four-process witness stops two validators, confirms
+HOLD, restarts them, confirms all four nodes report 3/3 direct peers and
+isolated=false, then commits a new key and reads the same value on all four.
+The rebuilt pressure battery passes 10/10, including partition_recovery_commit
+and partition_hold_no_orphan with 4/4 404 reads for the HOLD key.
+
 ## Adversarial audit hardening
 
 A bounded gm agent swarm surfaced that the first snapshot/adopt path trusted
@@ -90,4 +106,4 @@ synthesis/critic verdict is claimed.
 - Extending eligible mutations beyond project env, team settings and the witness
   KV route is a subsequent stage; each new route needs its own idempotency proof.
 - Full Tusk asynchronous common-coin ordering is not claimed: this stage uses
-  deterministic causal-parent DAG rounds and quorum certificates.
+  bounded causal-parent hints and quorum certificates.

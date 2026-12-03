@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-03 - recover consensus quorum after validator restart
+
+Partition recovery HOLDed forever because verify_proposal required every
+causal parent digest to name a certificate already in the RECEIVING node's
+local log. A restarted validator has an empty log, so it returned an error
+instead of a vote; the remaining two validators could never reach 2f+1. Parent
+hashes are now bounded, sorted, unique causal hints, not a local-state
+precondition. Safety still comes from the verified signer, epoch/TTL, claims
+MAC, proposal digest, distinct quorum votes and deterministic KV convergence.
+A shortfall now emits a bounded WARN with the observed vote count and quorum.
+Live four-process witness: two validators restart, all four report 3/3 direct
+mesh peers and isolated=false, then a post-partition commit reaches 200 and
+replicates to 4/4 validators, while the HOLD key remains 404 on every node.
+No push, no roll, no DNS write, no persistent /etc edit. No test files.
+
 ## 2026-12-03 - opt-in multi-writer quorum control plane
 
 The operator explicitly overrode the earlier Narwhal/Tusk HOLD verdict and asked

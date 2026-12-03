@@ -558,9 +558,32 @@ fn verify_proposal(
     if !ct_eq(&cm, &p.claims_mac) {
         return Err("proposal claims MAC mismatch".into());
     }
-    let l = lock_log();
-    if !p.parents.iter().all(|d| l.inner.certificates.contains_key(d)) {
-        return Err("proposal references unknown parent certificates".into());
+    // Parent hashes are bounded causal hints, not a local-state precondition.
+    // A restarted validator has an empty commit log; requiring every parent to
+    // already exist locally would wedge the whole quorum forever. Safety stays
+    // in the verified signer, epoch/TTL, claims MAC, proposal digest, distinct
+    // quorum votes and deterministic KV convergence.
+    let q = quorum().unwrap_or(1);
+    if p.parents.len() > q {
+        return Err("proposal carries too many parent hints".into());
+    }
+    let mut seen = HashSet::new();
+    let mut previous: Option<&str> = None;
+    for parent in &p.parents {
+        if parent.len() != 64
+            || !parent
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err("proposal parent hint is not a lowercase BLAKE3 digest".into());
+        }
+        if !seen.insert(parent.as_str()) {
+            return Err("proposal parent hints are not unique".into());
+        }
+        if previous.is_some_and(|prev| prev >= parent.as_str()) {
+            return Err("proposal parent hints are not sorted".into());
+        }
+        previous = Some(parent.as_str());
     }
     Ok(())
 }
@@ -1045,6 +1068,11 @@ pub async fn submit(
     let mut seen = HashSet::new();
     votes.retain(|v| seen.insert(v.voter.clone()));
     if votes.len() < q {
+        tracing::warn!(
+            votes = votes.len(),
+            quorum = q,
+            "consensus proposal did not reach quorum; HOLD"
+        );
         return (StatusCode::SERVICE_UNAVAILABLE, "consensus quorum is unavailable; HOLD")
             .into_response();
     }
