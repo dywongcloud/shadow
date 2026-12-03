@@ -18,8 +18,10 @@ found that store-sync replicated unverified log metadata; snapshot/adopt now
 carry only verified KV rows and permanent tombstones, reject future clocks and
 resolve equal timestamps by BLAKE3 row rank. A failed committed application is
 now recorded as failed and returns 500 instead of being marked applied, so a
-malformed quorum-committed body can never answer 200. No push, no roll, no DNS
-write, no persistent /etc edit. No test files.
+malformed quorum-committed body can never answer 200. Concurrent conflicting
+writes to one key now resolve by the same updated_ms + BLAKE3 row-rank rule as
+store-sync adoption, so every validator converges to one value. No push, no
+roll, no DNS write, no persistent /etc edit. No test files.
 
 ## 2026-12-02 - bind the admission email to a signed mesh token
 
