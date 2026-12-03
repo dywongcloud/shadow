@@ -16,8 +16,10 @@ four-process loopback witness: 4/4 convergence, 200 commit, 4/4 reads, and a
 503 HOLD with no orphan write after two validators stop. Adversarial audit then
 found that store-sync replicated unverified log metadata; snapshot/adopt now
 carry only verified KV rows and permanent tombstones, reject future clocks and
-resolve equal timestamps by BLAKE3 row rank. No push, no roll, no DNS write,
-no persistent /etc edit. No test files.
+resolve equal timestamps by BLAKE3 row rank. A failed committed application is
+now recorded as failed and returns 500 instead of being marked applied, so a
+malformed quorum-committed body can never answer 200. No push, no roll, no DNS
+write, no persistent /etc edit. No test files.
 
 ## 2026-12-02 - bind the admission email to a signed mesh token
 

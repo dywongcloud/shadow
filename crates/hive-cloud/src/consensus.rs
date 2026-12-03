@@ -289,6 +289,7 @@ pub struct SyncedConsensus {
     pub proposals: BTreeMap<String, Proposal>,
     pub certificates: BTreeMap<String, Certificate>,
     pub applied: BTreeSet<String>,
+    pub failed: BTreeSet<String>,
     pub kv: BTreeMap<String, ConsensusValue>,
     pub updated_ms: BTreeMap<String, u64>,
     pub tombstones: BTreeMap<String, u64>,
@@ -795,18 +796,26 @@ async fn apply_one(
         if l.inner.applied.contains(&p.digest) {
             return Json(json!({"ok": true, "already": true, "digest": p.digest})).into_response();
         }
+        if l.inner.failed.contains(&p.digest) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "consensus committed mutation could not be applied",
+            )
+                .into_response();
+        }
     }
     let result = if is_kv_path(&p.path) {
         apply_kv(p, c)
     } else {
         apply_admin(p, c).await
     };
-    {
-        let mut l = lock_log();
-        l.inner.applied.insert(p.digest.clone());
-    }
     match result {
         Ok(resp) => {
+            {
+                let mut l = lock_log();
+                l.inner.applied.insert(p.digest.clone());
+                l.inner.failed.remove(&p.digest);
+            }
             if !resp.status().is_success() {
                 tracing::warn!(
                     node = %cloud.node_name,
@@ -818,6 +827,10 @@ async fn apply_one(
             resp
         }
         Err(msg) => {
+            {
+                let mut l = lock_log();
+                l.inner.failed.insert(p.digest.clone());
+            }
             tracing::warn!(node = %cloud.node_name, digest = %p.digest, error = %msg, "consensus committed mutation could not be applied");
             (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response()
         }
@@ -1158,6 +1171,7 @@ async fn http_log(
         "proposals": l.inner.proposals.len(),
         "certificates": l.inner.certificates.len(),
         "applied": l.inner.applied.len(),
+        "failed": l.inner.failed.len(),
         "kv": l.inner.kv.len(),
         "tombstones": l.inner.tombstones.len()
     }))
