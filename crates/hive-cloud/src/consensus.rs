@@ -41,6 +41,9 @@ const MIN_VALIDATORS: usize = 4;
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const PROPOSAL_TTL_MS: u64 = 300_000;
 const HUMAN_TOKEN_TTL_SECS: i64 = 90;
+const FUTURE_SKEW_MS: u64 = 5 * 60 * 1000;
+const MAX_KEY_BYTES: usize = 256;
+const MAX_VALUE_BYTES: usize = 64 * 1024;
 
 static LOG: OnceLock<Mutex<ConsensusLog>> = OnceLock::new();
 static ADMIN: OnceLock<Mutex<Option<Router>>> = OnceLock::new();
@@ -288,6 +291,17 @@ pub struct SyncedConsensus {
     pub applied: BTreeSet<String>,
     pub kv: BTreeMap<String, ConsensusValue>,
     pub updated_ms: BTreeMap<String, u64>,
+    pub tombstones: BTreeMap<String, u64>,
+}
+
+/// Only verified per-row KV state crosses store-sync. Proposals, certificates,
+/// applied marks, round and parents are local commit-log state and are NEVER
+/// adopted from a peer snapshot.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SyncedKv {
+    pub kv: BTreeMap<String, ConsensusValue>,
+    pub updated_ms: BTreeMap<String, u64>,
+    pub tombstones: BTreeMap<String, u64>,
 }
 
 #[derive(Default)]
@@ -295,44 +309,114 @@ struct ConsensusLog {
     inner: SyncedConsensus,
 }
 
-fn snapshot() -> SyncedConsensus {
-    lock_log().inner.clone()
+fn synced_kv() -> SyncedKv {
+    let l = lock_log();
+    SyncedKv {
+        kv: l.inner.kv.clone(),
+        updated_ms: l.inner.updated_ms.clone(),
+        tombstones: l.inner.tombstones.clone(),
+    }
+}
+
+fn future_ok(ts: u64, now: u64) -> bool {
+    ts > 0 && ts <= now.saturating_add(FUTURE_SKEW_MS)
+}
+
+fn valid_key(k: &str) -> bool {
+    !k.trim().is_empty()
+        && k.len() <= MAX_KEY_BYTES
+        && !k.chars().any(|c| c.is_control())
+        && !k.contains('/')
+        && !k.contains('\\')
+}
+
+fn valid_value(v: &ConsensusValue, vals: &[String], now: u64) -> bool {
+    let digest_ok = v.digest.len() == 64
+        && v.digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && hex::decode(&v.digest)
+            .map(|b| b.len() == 32)
+            .unwrap_or(false);
+    future_ok(v.updated_ms, now)
+        && digest_ok
+        && vals.contains(&v.writer)
+        && v.value.len() <= MAX_VALUE_BYTES
+        && (!v.tombstone || v.value.is_empty())
+}
+
+fn row_rank(v: &ConsensusValue) -> Result<String, String> {
+    let bytes = serde_json::to_vec(v).map_err(|e| e.to_string())?;
+    Ok(blake3_hash(&bytes).to_hex().as_str().to_string())
 }
 
 pub fn snapshot_bytes() -> Vec<u8> {
-    serde_json::to_vec(&snapshot()).unwrap_or_default()
+    serde_json::to_vec(&synced_kv()).unwrap_or_default()
 }
 
 pub fn adopt_snapshot(bytes: &[u8]) -> Option<usize> {
-    let incoming: SyncedConsensus = serde_json::from_slice(bytes).ok()?;
+    let incoming: SyncedKv = serde_json::from_slice(bytes).ok()?;
+    let now = hive_core::now_ms();
+    let vals = validators();
     let mut l = lock_log();
-    let mut n = 0usize;
     let s = &mut l.inner;
+    let mut n = 0usize;
     for (k, v) in incoming.kv {
-        let cur = s.updated_ms.get(&k).copied().unwrap_or(0);
-        if v.updated_ms >= cur {
-            let ts = cur.max(v.updated_ms);
+        if !valid_key(&k) || !valid_value(&v, &vals, now) {
+            continue;
+        }
+        if incoming.updated_ms.get(&k).copied().unwrap_or(0) != v.updated_ms {
+            continue;
+        }
+        let incoming_tomb = incoming.tombstones.get(&k).copied().unwrap_or(0);
+        if incoming_tomb > v.updated_ms {
+            continue;
+        }
+        let local_tomb = s.tombstones.get(&k).copied().unwrap_or(0);
+        if local_tomb >= v.updated_ms {
+            continue;
+        }
+        let local_ts = s.updated_ms.get(&k).copied().unwrap_or(0);
+        let local_rank = s
+            .kv
+            .get(&k)
+            .and_then(|x| row_rank(x).ok())
+            .unwrap_or_default();
+        let incoming_rank = match row_rank(&v) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let wins = v.updated_ms > local_ts
+            || (v.updated_ms == local_ts && incoming_rank > local_rank);
+        if !wins {
+            continue;
+        }
+        if v.tombstone {
+            s.kv.remove(&k);
+            s.updated_ms.insert(k.clone(), v.updated_ms);
+            s.tombstones.insert(k.clone(), v.updated_ms);
+        } else {
+            let ts = v.updated_ms;
             s.kv.insert(k.clone(), v);
-            s.updated_ms.insert(k, ts);
+            s.updated_ms.insert(k.clone(), ts);
+        }
+        n += 1;
+    }
+    for (k, ts) in incoming.tombstones {
+        if !valid_key(&k) || !future_ok(ts, now) {
+            continue;
+        }
+        let cur = s.tombstones.get(&k).copied().unwrap_or(0);
+        if ts <= cur {
+            continue;
+        }
+        let row_ts = s.updated_ms.get(&k).copied().unwrap_or(0);
+        if ts >= row_ts {
+            s.kv.remove(&k);
+            s.updated_ms.insert(k.clone(), ts);
+            s.tombstones.insert(k.clone(), ts);
             n += 1;
         }
-    }
-    for (d, p) in incoming.proposals {
-        if s.proposals.insert(d, p).is_none() {
-            n += 1;
-        }
-    }
-    for (d, c) in incoming.certificates {
-        if s.certificates.insert(d, c).is_none() {
-            n += 1;
-        }
-    }
-    for d in incoming.applied {
-        s.applied.insert(d);
-    }
-    s.round = s.round.max(incoming.round);
-    if incoming.parents.len() > s.parents.len() {
-        s.parents = incoming.parents;
     }
     notify().notify_waiters();
     Some(n)
@@ -656,7 +740,7 @@ fn apply_kv(p: &Proposal, c: &Certificate) -> Result<Response, String> {
         .unwrap_or("")
         .trim_end_matches('/')
         .to_string();
-    if key.is_empty() || key.contains('/') {
+    if !valid_key(&key) {
         return Err("consensus key path is invalid".into());
     }
     let tombstone = p.method.eq_ignore_ascii_case("DELETE");
@@ -669,22 +753,32 @@ fn apply_kv(p: &Proposal, c: &Certificate) -> Result<Response, String> {
             .ok_or_else(|| "consensus write needs a string value".to_string())?
             .to_string()
     };
+    if value.len() > MAX_VALUE_BYTES {
+        return Err("consensus value too large".into());
+    }
     let mut l = lock_log();
     let cur = l.inner.updated_ms.get(&key).copied().unwrap_or(0);
-    if c.committed_ms < cur {
+    let tomb_ts = l.inner.tombstones.get(&key).copied().unwrap_or(0);
+    if c.committed_ms < cur || c.committed_ms <= tomb_ts {
         return Ok(Json(json!({"ok": true, "stale": true, "key": key})).into_response());
     }
-    l.inner.kv.insert(
-        key.clone(),
-        ConsensusValue {
-            value,
-            writer: p.writer.clone(),
-            digest: p.digest.clone(),
-            updated_ms: c.committed_ms,
-            tombstone,
-        },
-    );
-    l.inner.updated_ms.insert(key.clone(), c.committed_ms);
+    if tombstone {
+        l.inner.kv.remove(&key);
+        l.inner.updated_ms.insert(key.clone(), c.committed_ms);
+        l.inner.tombstones.insert(key.clone(), c.committed_ms);
+    } else {
+        l.inner.kv.insert(
+            key.clone(),
+            ConsensusValue {
+                value,
+                writer: p.writer.clone(),
+                digest: p.digest.clone(),
+                updated_ms: c.committed_ms,
+                tombstone,
+            },
+        );
+        l.inner.updated_ms.insert(key.clone(), c.committed_ms);
+    }
     Ok(
         Json(json!({"ok": true, "key": key, "digest": p.digest, "quorum": c.votes.len()}))
             .into_response(),
@@ -986,7 +1080,7 @@ pub async fn mesh_dispatch(
                 merge_certificate(cert)?;
                 Ok(json!({"ok": true}))
             }
-            "query" => Ok(serde_json::to_value(snapshot()).unwrap_or_else(|_| json!({}))),
+            "query" => Ok(serde_json::to_value(synced_kv()).unwrap_or_else(|_| json!({}))),
             _ => Err("unknown consensus operation".into()),
         }
     }
@@ -1028,6 +1122,9 @@ async fn http_kv_get(
         return (StatusCode::FORBIDDEN, "operator or fleet authority required").into_response();
     }
     let l = lock_log();
+    if l.inner.tombstones.contains_key(&key) {
+        return (StatusCode::NOT_FOUND, "consensus key not found").into_response();
+    }
     match l.inner.kv.get(&key) {
         Some(v) if !v.tombstone => Json(json!({
             "key": key,
@@ -1061,7 +1158,8 @@ async fn http_log(
         "proposals": l.inner.proposals.len(),
         "certificates": l.inner.certificates.len(),
         "applied": l.inner.applied.len(),
-        "kv": l.inner.kv.len()
+        "kv": l.inner.kv.len(),
+        "tombstones": l.inner.tombstones.len()
     }))
     .into_response()
 }

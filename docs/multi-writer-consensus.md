@@ -21,9 +21,13 @@ multi-writer fault tolerance, so the maintenance surface is accepted knowingly.
 - Tusk-style commit: short-lived signed mesh votes from distinct validators are
   collected with BoundedRound; a certificate commits only with quorum distinct
   votes. Quorum failure HOLDS fleet-wide and never applies locally.
-- consensus_log is a MERGE_STORES store. Absence never erases a row; updated_ms
-  and tombstones make replay idempotent. wholesale_adoption_permitted returns
-  false whenever multi-writer is enabled.
+- consensus_log is a MERGE_STORES store. Only verified KV rows and permanent
+  tombstones cross store-sync; proposals, certificates, applied marks, round
+  and parents are local commit-log state and are never adopted from a peer.
+  Future-dated rows/tombstones are refused and equal timestamps resolve by a
+  BLAKE3 row rank, so peer order cannot change the winner. Absence never erases
+  a row. wholesale_adoption_permitted returns false whenever multi-writer is
+  enabled.
 - Eligible admin mutations are intercepted in admin_ingress and applied through
   the quorum path. A dedicated /v1/consensus/v1/kv/:key route is the local live
   witness surface. Other routes remain on the single-writer path in this stage.
@@ -60,6 +64,17 @@ RESULT PASS exit_code=0 converged=4/4 commit=200 gets=4/4 hold=503
 hold_get=404. The proposer's commit response may say already=true because the
 bulkhead applier can legitimately land before submit returns; the replicated
 value on all four validators is the commit witness.
+
+## Adversarial audit hardening
+
+A bounded gm agent swarm surfaced that the first snapshot/adopt path trusted
+peer-supplied proposals, certificates and applied marks, and that equal
+updated_ms could depend on peer order. Both are fixed at the shared primitive:
+SyncedKv is the only store-sync payload, remote log metadata is ignored,
+implausibly-future clocks are refused, tombstones are permanent, and equal
+timestamps resolve deterministically by BLAKE3 row rank. The swarm itself was
+stopped on a canary after two structured audit results; no synthesis/critic
+verdict is claimed.
 
 ## Held items
 
