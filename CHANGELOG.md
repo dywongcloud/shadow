@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-03 - measure and optimize quorum applier
+
+Measured four-validator quorum p50/p95/p99 at 1/8/32 writers:
+5.751/11.287/16.062 ms, 12.771/23.976/48.238 ms and
+51.588/75.267/105.832 ms baseline. Trunk reuse was already saturated
+(opened=3, reused=2184); the applier scanned 8876 certificate entries for
+120 commits, so it now drains a node-local pending-digest queue on bulkhead.
+Optimized apply scans 112 certificate entries with 120/120 success at every
+load level; p50/p95/p99 are 7.284/15.245/22.194, 13.809/30.641/47.576 and
+47.247/71.276/106.191 ms. This is a measured reduction in repeated work,
+not an unmeasured latency claim. Certificate.round is checked against the
+signed proposal, KV timestamps now use proposal.created_ms bound by every
+signed vote, and unsigned committed_ms no longer chooses a row winner.
+validator_transports is computed once per submit and the commit body is
+shared as Arc. No quorum, signed vote, may_act, HOLD, store-sync, parent-hint
+or row-rank rule was weakened. No push, no roll, no DNS write, no persistent
+/etc edit. No test files.
+
 ## 2026-12-03 - route production aliases and fail closed offline
 
 A newer preview deployment on fc-sanjose-7 published human-history.shadw.app

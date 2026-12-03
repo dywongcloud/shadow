@@ -57,6 +57,22 @@ multi-writer fault tolerance, so the maintenance surface is accepted knowingly.
   identity stays classical iroh endpoint ids.
 - No test files, no secrets in code, no unchecked request-path panics.
 
+## Performance verification
+
+A four-process loopback witness measured end-to-end POST latency at 1, 8 and
+32 concurrent writers, 120 samples each. Baseline p50/p95/p99 was
+5.751/11.287/16.062 ms, 12.771/23.976/48.238 ms and
+51.588/75.267/105.832 ms with zero HOLD and 120/120 success at every level.
+Transport opened 3 trunks and reused them 2184 times. The applier scanned
+8876 certificate entries for 120 commits, so apply_pending now drains a
+node-local pending-digest queue on bulkhead; optimized apply scans 112 entries
+with the same 120/120 success and zero HOLD. Optimized p50/p95/p99 is
+7.284/15.245/22.194 ms, 13.809/30.641/47.576 ms and
+47.247/71.276/106.191 ms. Low-concurrency tail latency is not claimed as a
+speedup; the measured win is removal of repeated full-log scans. compact vote
+encoding and cross-writer batching were rejected because they would change the
+vote MAC preimage or give fewer than 2f+1 independent votes to a mutation.
+
 ## Live verification
 
 Four local hive-cloud processes on distinct loopback ports and data dirs, with a

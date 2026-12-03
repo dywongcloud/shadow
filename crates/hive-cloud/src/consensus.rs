@@ -13,7 +13,8 @@
 //! No bearer token is persisted: each node re-mints a short-lived human token from
 //! the MAC-bound claims when it applies a committed admin mutation.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use axum::body::{to_bytes, Body};
@@ -48,6 +49,10 @@ const MAX_VALUE_BYTES: usize = 64 * 1024;
 static LOG: OnceLock<Mutex<ConsensusLog>> = OnceLock::new();
 static ADMIN: OnceLock<Mutex<Option<Router>>> = OnceLock::new();
 static NOTIFY: OnceLock<Notify> = OnceLock::new();
+static APPLY_SCANS: AtomicU64 = AtomicU64::new(0);
+static APPLY_SCANNED: AtomicU64 = AtomicU64::new(0);
+static APPLY_VISITED: AtomicU64 = AtomicU64::new(0);
+static APPLY_COMMITTED: AtomicU64 = AtomicU64::new(0);
 
 fn notify() -> &'static Notify {
     NOTIFY.get_or_init(Notify::new)
@@ -293,6 +298,12 @@ pub struct SyncedConsensus {
     pub kv: BTreeMap<String, ConsensusValue>,
     pub updated_ms: BTreeMap<String, u64>,
     pub tombstones: BTreeMap<String, u64>,
+    /// Node-local bounded applier queue. Never crosses store-sync and never
+    /// becomes a source of adopted log metadata.
+    #[serde(skip)]
+    pub pending: VecDeque<String>,
+    #[serde(skip)]
+    pub pending_set: BTreeSet<String>,
 }
 
 /// Only verified per-row KV state crosses store-sync. Proposals, certificates,
@@ -626,6 +637,9 @@ fn verify_certificate(
     if cert.digest != cert.proposal.digest {
         return Err("certificate digest mismatch".into());
     }
+    if cert.round != cert.proposal.round {
+        return Err("certificate round is not bound to the signed proposal".into());
+    }
     verify_proposal(cloud, &cert.proposal, signer_name)?;
     let q = quorum().ok_or_else(|| "validator set is too small for BFT quorum".to_string())?;
     if cert.votes.len() < q {
@@ -665,8 +679,14 @@ fn merge_certificate(cert: Certificate) -> Result<(), String> {
     let mut parents: Vec<String> = s.certificates.keys().rev().take(q).cloned().collect();
     parents.sort();
     s.parents = parents;
+    if !s.applied.contains(&cert.digest)
+        && !s.failed.contains(&cert.digest)
+        && s.pending_set.insert(cert.digest.clone())
+    {
+        s.pending.push_back(cert.digest.clone());
+    }
     drop(l);
-    notify().notify_waiters();
+    notify().notify_one();
     Ok(())
 }
 
@@ -780,21 +800,25 @@ fn apply_kv(p: &Proposal, c: &Certificate) -> Result<Response, String> {
     if value.len() > MAX_VALUE_BYTES {
         return Err("consensus value too large".into());
     }
+    // The row timestamp comes from proposal.created_ms, which is inside the
+    // proposal digest bound by every signed vote. Certificate.committed_ms is
+    // writer-controlled and unsigned, so it must never choose a row winner.
+    let stamp = p.created_ms;
     let candidate = ConsensusValue {
         value,
         writer: p.writer.clone(),
         digest: p.digest.clone(),
-        updated_ms: c.committed_ms,
+        updated_ms: stamp,
         tombstone,
     };
     let candidate_rank = row_rank(&candidate)?;
     let mut l = lock_log();
     let cur = l.inner.updated_ms.get(&key).copied().unwrap_or(0);
     let tomb_ts = l.inner.tombstones.get(&key).copied().unwrap_or(0);
-    if c.committed_ms < cur || c.committed_ms <= tomb_ts {
+    if stamp < cur || stamp <= tomb_ts {
         return Ok(Json(json!({"ok": true, "stale": true, "key": key})).into_response());
     }
-    if c.committed_ms == cur {
+    if stamp == cur {
         let local_rank = l
             .inner
             .kv
@@ -807,11 +831,11 @@ fn apply_kv(p: &Proposal, c: &Certificate) -> Result<Response, String> {
     }
     if tombstone {
         l.inner.kv.remove(&key);
-        l.inner.updated_ms.insert(key.clone(), c.committed_ms);
-        l.inner.tombstones.insert(key.clone(), c.committed_ms);
+        l.inner.updated_ms.insert(key.clone(), stamp);
+        l.inner.tombstones.insert(key.clone(), stamp);
     } else {
         l.inner.kv.insert(key.clone(), candidate);
-        l.inner.updated_ms.insert(key.clone(), c.committed_ms);
+        l.inner.updated_ms.insert(key.clone(), stamp);
     }
     Ok(
         Json(json!({"ok": true, "key": key, "digest": p.digest, "quorum": c.votes.len()}))
@@ -871,21 +895,28 @@ async fn apply_one(
 }
 
 async fn apply_pending(cloud: &Arc<CloudState>) {
-    let pending: Vec<(Proposal, Certificate)> = {
-        let l = lock_log();
-        l.inner
-            .certificates
-            .values()
-            .filter(|c| !l.inner.applied.contains(&c.digest))
-            .filter_map(|c| {
-                l.inner
-                    .proposals
-                    .get(&c.digest)
-                    .map(|p| (p.clone(), c.clone()))
+    APPLY_SCANS.fetch_add(1, Ordering::Relaxed);
+    let digests: Vec<String> = {
+        let mut l = lock_log();
+        l.inner.pending.drain(..).collect()
+    };
+    let mut pending: Vec<(Proposal, Certificate)> = {
+        let mut l = lock_log();
+        digests
+            .into_iter()
+            .filter_map(|digest| {
+                l.inner.pending_set.remove(&digest);
+                if l.inner.applied.contains(&digest) || l.inner.failed.contains(&digest) {
+                    return None;
+                }
+                let cert = l.inner.certificates.get(&digest)?.clone();
+                let proposal = l.inner.proposals.get(&digest)?.clone();
+                Some((proposal, cert))
             })
             .collect()
     };
-    let mut pending = pending;
+    APPLY_SCANNED.fetch_add(pending.len() as u64, Ordering::Relaxed);
+    APPLY_VISITED.fetch_add(pending.len() as u64, Ordering::Relaxed);
     pending.sort_by(|a, b| {
         a.1.round
             .cmp(&b.1.round)
@@ -893,6 +924,7 @@ async fn apply_pending(cloud: &Arc<CloudState>) {
     });
     for (p, c) in pending {
         let _ = apply_one(cloud, &p, &c).await;
+        APPLY_COMMITTED.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -905,10 +937,18 @@ pub fn spawn_applier(cloud: Arc<CloudState>) {
     });
 }
 
-async fn broadcast_commit(cloud: &Arc<CloudState>, cert: &Certificate, qs: &str) {
-    let body = serde_json::to_vec(cert).unwrap_or_default();
-    for (name, id, addr) in validator_transports(cloud) {
+async fn broadcast_commit(
+    cloud: &Arc<CloudState>,
+    targets: &[(String, String, String)],
+    cert: &Certificate,
+    qs: &str,
+) {
+    let body = Arc::new(serde_json::to_vec(cert).unwrap_or_default());
+    for (name, id, addr) in targets {
         let cloud = cloud.clone();
+        let name = name.clone();
+        let id = id.clone();
+        let addr = addr.clone();
         let body = body.clone();
         let qs = qs.to_string();
         crate::bulkhead::spawn(async move {
@@ -919,7 +959,7 @@ async fn broadcast_commit(cloud: &Arc<CloudState>, cert: &Certificate, qs: &str)
                 &addr,
                 hive_p2p::GOSSIP_POST,
                 &path,
-                &body,
+                body.as_slice(),
                 4,
             )
             .await;
@@ -1018,8 +1058,12 @@ pub async fn submit(
     let _ = br.begin();
     let current_round = br.round();
     let proposal_bytes = serde_json::to_vec(&proposal).unwrap_or_default();
-    for (name, id, addr) in validator_transports(cloud) {
+    let targets = validator_transports(cloud);
+    for (name, id, addr) in &targets {
         let cloud = cloud.clone();
+        let name = name.clone();
+        let id = id.clone();
+        let addr = addr.clone();
         let qs = qs.clone();
         let body = proposal_bytes.clone();
         let task_name = name.clone();
@@ -1088,7 +1132,7 @@ pub async fn submit(
     if let Err(e) = merge_certificate(cert.clone()) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
-    broadcast_commit(cloud, &cert, &qs).await;
+    broadcast_commit(cloud, &targets, &cert, &qs).await;
     apply_one(cloud, &proposal, &cert).await
 }
 
@@ -1190,7 +1234,7 @@ async fn http_kv_get(
 }
 
 async fn http_log(
-    State(_cloud): State<Arc<CloudState>>,
+    State(cloud): State<Arc<CloudState>>,
     claims: Option<Extension<Claims>>,
 ) -> Response {
     let Some(Extension(c)) = claims else {
@@ -1199,6 +1243,12 @@ async fn http_log(
     if !operator_or_fleet(&c) {
         return (StatusCode::FORBIDDEN, "operator or fleet authority required").into_response();
     }
+    let (transport_opened, transport_reused) = cloud
+        .mesh
+        .read()
+        .clone()
+        .map(|pool| pool.stats())
+        .unwrap_or((0, 0));
     let l = lock_log();
     Json(json!({
         "enabled": enabled(),
@@ -1211,7 +1261,15 @@ async fn http_log(
         "applied": l.inner.applied.len(),
         "failed": l.inner.failed.len(),
         "kv": l.inner.kv.len(),
-        "tombstones": l.inner.tombstones.len()
+        "tombstones": l.inner.tombstones.len(),
+        "apply_scans": APPLY_SCANS.load(Ordering::Relaxed),
+        "apply_scanned": APPLY_SCANNED.load(Ordering::Relaxed),
+        "apply_visited": APPLY_VISITED.load(Ordering::Relaxed),
+        "apply_committed": APPLY_COMMITTED.load(Ordering::Relaxed),
+        "transport": {
+            "opened": transport_opened,
+            "reused": transport_reused
+        }
     }))
     .into_response()
 }
