@@ -757,27 +757,37 @@ fn apply_kv(p: &Proposal, c: &Certificate) -> Result<Response, String> {
     if value.len() > MAX_VALUE_BYTES {
         return Err("consensus value too large".into());
     }
+    let candidate = ConsensusValue {
+        value,
+        writer: p.writer.clone(),
+        digest: p.digest.clone(),
+        updated_ms: c.committed_ms,
+        tombstone,
+    };
+    let candidate_rank = row_rank(&candidate)?;
     let mut l = lock_log();
     let cur = l.inner.updated_ms.get(&key).copied().unwrap_or(0);
     let tomb_ts = l.inner.tombstones.get(&key).copied().unwrap_or(0);
     if c.committed_ms < cur || c.committed_ms <= tomb_ts {
         return Ok(Json(json!({"ok": true, "stale": true, "key": key})).into_response());
     }
+    if c.committed_ms == cur {
+        let local_rank = l
+            .inner
+            .kv
+            .get(&key)
+            .and_then(|v| row_rank(v).ok())
+            .unwrap_or_default();
+        if candidate_rank <= local_rank {
+            return Ok(Json(json!({"ok": true, "stale": true, "key": key})).into_response());
+        }
+    }
     if tombstone {
         l.inner.kv.remove(&key);
         l.inner.updated_ms.insert(key.clone(), c.committed_ms);
         l.inner.tombstones.insert(key.clone(), c.committed_ms);
     } else {
-        l.inner.kv.insert(
-            key.clone(),
-            ConsensusValue {
-                value,
-                writer: p.writer.clone(),
-                digest: p.digest.clone(),
-                updated_ms: c.committed_ms,
-                tombstone,
-            },
-        );
+        l.inner.kv.insert(key.clone(), candidate);
         l.inner.updated_ms.insert(key.clone(), c.committed_ms);
     }
     Ok(

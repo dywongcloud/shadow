@@ -27,8 +27,10 @@ multi-writer fault tolerance, so the maintenance surface is accepted knowingly.
   Future-dated rows/tombstones are refused and equal timestamps resolve by a
   BLAKE3 row rank, so peer order cannot change the winner. A failed committed
   application stays failed and returns 500 until corrected; it is never marked
-  applied. Absence never erases a row. wholesale_adoption_permitted returns
-  false whenever multi-writer is enabled.
+  applied. Concurrent conflicting writes to one key resolve by the same
+  updated_ms + BLAKE3 row-rank rule as store-sync adoption, so every validator
+  converges to one value. Absence never erases a row.
+  wholesale_adoption_permitted returns false whenever multi-writer is enabled.
 - Eligible admin mutations are intercepted in admin_ingress and applied through
   the quorum path. A dedicated /v1/consensus/v1/kv/:key route is the local live
   witness surface. Other routes remain on the single-writer path in this stage.
@@ -76,8 +78,11 @@ implausibly-future clocks are refused, tombstones are permanent, and equal
 timestamps resolve deterministically by BLAKE3 row rank. A subsequent pressure
 battery also found that a malformed committed body could be marked applied by
 the bulkhead applier before the submit response; failed applications now stay
-failed and return 500. The swarm itself was stopped on a canary after two
-structured audit results; no synthesis/critic verdict is claimed.
+failed and return 500. A concurrent-conflicting-writer pressure test then found
+that equal-timestamp local commits could diverge by arrival order; the shared
+row-rank predicate now governs both local commits and store-sync adoption. The
+swarm itself was stopped on a canary after two structured audit results; no
+synthesis/critic verdict is claimed.
 
 ## Held items
 
