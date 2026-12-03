@@ -1,0 +1,39 @@
+{
+  "worklist": [
+    {
+      "id": "minecraft-server-reachability-20261203",
+      "angle": "reachability",
+      "query": "test-minecraft-server.shadw.app:20014 and 149.248.9.39",
+      "file": "crates/hive-cloud/src/git.rs, crates/fluid-gateway/src/lib.rs, crates/hive-cloud/src/edge.rs, ansible/AGENTS.md",
+      "successor": "minecraft-server-dns-affinity-20261203"
+    },
+    {
+      "id": "minecraft-server-dns-affinity-20261203",
+      "angle": "dns-affinity",
+      "query": "test-minecraft-server.shadw.app:20014 and 149.248.9.39",
+      "file": "crates/hive-cloud/src/seer.rs, crates/fluid-gateway/src/lib.rs, crates/hive-cloud/src/dns_quorum.rs, docs/multi-writer-consensus.md",
+      "successor": "minecraft-server-port-forward-20261203"
+    },
+    {
+      "id": "minecraft-server-port-forward-20261203",
+      "angle": "port-forward",
+      "query": "test-minecraft-server.shadw.app:20014 and 149.248.9.39",
+      "file": "scripts/hive-lockdown.sh, scripts/gen-hive-lockdown.sh, crates/hive-cloud/src/edge.rs, crates/hive-cloud/src/git.rs",
+      "successor": "minecraft-server-adversarial-swarm-20261203"
+    },
+    {
+      "id": "minecraft-server-adversarial-swarm-20261203",
+      "angle": "adversarial-swarm",
+      "query": "test-minecraft-server.shadw.app:20014 and 149.248.9.39",
+      "file": ".gm/next-step.md, .gm/witness-log.md, tmp/minecraft-worklist.json",
+      "successor": "minecraft-server-production-gate-20261203"
+    },
+    {
+      "id": "minecraft-server-production-gate-20261203",
+      "angle": "production-gate",
+      "query": "test-minecraft-server.shadw.app:20014 and 149.248.9.39",
+      "file": "CHANGELOG.md, docs/PENDING_VALIDATION.md, ansible/AGENTS.md",
+      "successor": "minecraft-server-reachability-20261203"
+    }
+  ]
+}
