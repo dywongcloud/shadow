@@ -471,6 +471,25 @@ async fn edge_pipeline_inner(
             "local deployment for this host is not Ready; routing to a peer that serves it"
         );
     }
+    // A forwarded request must not fall through to THIS node's default deployment
+    // when its exclusive host is absent, nor serve a local preview that a known
+    // production peer outranks. The platform 404 carries DEPLOYMENT_NOT_FOUND so
+    // the caller tries its bounded successor list instead of showing a stranger's
+    // HTML while a pinned node reboots.
+    if already_proxied && !host.is_empty() && (!serve_local || local_is_stale) {
+        let mut ev = cloud.event(
+            &region,
+            &method,
+            &host,
+            &path,
+            404,
+            "deployment-not-found",
+            &host,
+        );
+        ev.request_id = rid.clone();
+        cloud.record(ev);
+        return deployment_not_found(&region);
+    }
     if !already_proxied
         && !host.is_empty()
         && (!serve_local || container_owner.is_some() || prefer_peer)
@@ -737,6 +756,14 @@ async fn edge_pipeline_inner(
                                 Ok(ts) => {
                                     iroh_mark_ok(&cand.node_id);
                                     let status = ts.status;
+                                    let deployment_miss = status == 404
+                                        && ts.headers.iter().any(|(k, v)| {
+                                            k.eq_ignore_ascii_case("x-hive-error")
+                                                && v.eq_ignore_ascii_case("DEPLOYMENT_NOT_FOUND")
+                                        });
+                                    if deployment_miss {
+                                        continue 'cands;
+                                    }
                                     let mut builder = Response::builder().status(ts.status);
                                     for (k, v) in &ts.headers {
                                         let lk = k.to_lowercase();

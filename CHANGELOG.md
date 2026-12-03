@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-03 - route production aliases and fail closed offline
+
+A newer preview deployment on fc-sanjose-7 published human-history.shadw.app
+as its alias and answered 401 as a private preview from four fleet vantages.
+view_of now gives previews their immutable deployment-id alias, and a preview
+never claims a project production alias. Host resolution prefers a Ready
+production record for a project label and never falls back to the node default
+for an unresolved public or custom host; loopback keeps its local default.
+Forwarded requests with an absent or stale exclusive host return the platform
+DEPLOYMENT_NOT_FOUND miss so peers keep trying the
+bounded successor list. Live fleet probe identified production dpl-43feec2640
+and newer preview dpl-b2810875e8. Local live witness shows the production host
+returns 200 PRODUCTION with and without x-hive-proxied, preview alias is
+id-specific, and unknown hosts do not serve PROMETHEUS PROTOCOL HTML. No push,
+no roll, no DNS write, no persistent /etc edit. No test files.
+
 ## 2026-12-03 - recover consensus quorum after validator restart
 
 Partition recovery HOLDed forever because verify_proposal required every

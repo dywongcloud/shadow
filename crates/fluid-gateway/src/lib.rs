@@ -1375,14 +1375,6 @@ impl Gateway {
             st.deployments.insert(id, dep);
             return info;
         }
-        let has_production = st.deployments.values().any(|d| {
-            d.project == project
-                && d.production
-                && d.state == fluid_core::DeployState::Ready
-                && d.id != id
-                && project_incarnation
-                    .is_none_or(|incarnation| d.project_incarnation == Some(incarnation))
-        });
         if production {
             for d in st.deployments.values_mut() {
                 if d.project == project
@@ -1395,7 +1387,7 @@ impl Gateway {
         }
         st.deployments.insert(id.clone(), dep);
         insert_deploy_aliases(&mut st, &id);
-        if production || !has_production {
+        if production {
             let old_production = st.aliases.get(&project).cloned().filter(|old| {
                 project_incarnation.is_none_or(|incarnation| {
                     st.deployments.get(old).is_some_and(|deployment| {
@@ -2368,10 +2360,14 @@ impl Gateway {
             if let Some(id) = st.aliases_full.get(&h.to_ascii_lowercase()) {
                 return selected(id);
             }
-            let sub = h.split('.').next().unwrap_or(h);
-            if let Some(id) = st.aliases.get(sub) {
-                return selected(id);
+            let sub = h.split('.').next().unwrap_or(h).to_ascii_lowercase();
+            if let Some(id) = alias_target(&st, &sub) {
+                return selected(&id);
             }
+            if default_host_allowed(h) {
+                return st.default.as_ref().and_then(selected);
+            }
+            return None;
         }
         st.default.as_ref().and_then(selected)
     }
@@ -2383,8 +2379,8 @@ impl Gateway {
         if let Some(id) = st.aliases_full.get(&h.to_ascii_lowercase()) {
             return Some(id.as_str().to_string());
         }
-        let sub = h.split('.').next().unwrap_or(h);
-        st.aliases.get(sub).map(|id| id.as_str().to_string())
+        let sub = h.split('.').next().unwrap_or(h).to_ascii_lowercase();
+        alias_target(&st, &sub).map(|id| id.as_str().to_string())
     }
 
     /// Does this node's full-host alias for `domain` resolve to a deployment of `project`? The detach
@@ -2407,11 +2403,12 @@ impl Gateway {
     pub fn attribution_for_host(&self, host: &str) -> Option<(String, String)> {
         let h = host.split(':').next().unwrap_or(host);
         let st = self.state.lock();
+        let sub = h.split('.').next().unwrap_or(h).to_ascii_lowercase();
         let id = st
             .aliases_full
             .get(&h.to_ascii_lowercase())
-            .or_else(|| st.aliases.get(h.split('.').next().unwrap_or(h)))?
-            .clone();
+            .cloned()
+            .or_else(|| alias_target(&st, &sub))?;
         let project = st.deployments.get(&id)?.project.clone();
         Some((id.as_str().to_string(), project))
     }
@@ -2437,9 +2434,9 @@ impl Gateway {
         if let Some(id) = st.aliases_full.get(&h.to_ascii_lowercase()) {
             return st.deployments.get(id).map(|d| d.state);
         }
-        let sub = h.split('.').next().unwrap_or(h);
-        let id = st.aliases.get(sub)?;
-        st.deployments.get(id).map(|d| d.state)
+        let sub = h.split('.').next().unwrap_or(h).to_ascii_lowercase();
+        let id = alias_target(&st, &sub)?;
+        st.deployments.get(&id).map(|d| d.state)
     }
 
     /// All host subdomains this node serves (project aliases, deployment ids, custom-domain hosts),
@@ -2475,16 +2472,27 @@ impl Gateway {
     /// to ONE node (DNS affinity records) must use this, since a specific A record beats the wildcard.
     pub fn served_hosts_ready(&self) -> Vec<String> {
         let st = self.state.lock();
-        st.aliases
-            .iter()
-            .chain(st.aliases_full.iter())
-            .filter(|(_, id)| {
-                st.deployments
-                    .get(*id)
-                    .is_some_and(|d| d.state == fluid_core::DeployState::Ready)
-            })
-            .map(|(label, _)| label.clone())
-            .collect()
+        let mut out = Vec::new();
+        for (label, id) in &st.aliases {
+            let resolved = alias_target(&st, label).unwrap_or_else(|| id.clone());
+            if st
+                .deployments
+                .get(&resolved)
+                .is_some_and(|d| d.state == fluid_core::DeployState::Ready)
+            {
+                out.push(label.clone());
+            }
+        }
+        for (label, id) in &st.aliases_full {
+            if st
+                .deployments
+                .get(id)
+                .is_some_and(|d| d.state == fluid_core::DeployState::Ready)
+            {
+                out.push(label.clone());
+            }
+        }
+        out
     }
 
     /// Projects this node hosts as **container** deployments — the stateful workloads coordinated by a
@@ -2511,11 +2519,14 @@ impl Gateway {
     pub fn is_container_host(&self, host: &str) -> bool {
         let h = host.split(':').next().unwrap_or(host);
         let st = self.state.lock();
+        let sub = h.split('.').next().unwrap_or(h).to_ascii_lowercase();
         let resolved = st
             .aliases_full
             .get(&h.to_ascii_lowercase())
-            .or_else(|| st.aliases.get(h.split('.').next().unwrap_or(h)));
+            .cloned()
+            .or_else(|| alias_target(&st, &sub));
         resolved
+            .as_ref()
             .and_then(|id| st.deployments.get(id))
             .map(|d| {
                 d.manifest
@@ -5137,6 +5148,27 @@ fn set_alias_if_newer(st: &mut GwState, key: &str, id: &DeploymentId) {
     }
 }
 
+/// Resolve a label alias to the Ready production record when the label names a
+/// project. A preview must never inherit the production hostname just because it
+/// was restored or registered first on this node; immutable deployment-id,
+/// commit and branch labels keep their exact targets.
+fn alias_target(st: &GwState, key: &str) -> Option<DeploymentId> {
+    let id = st.aliases.get(key)?;
+    let dep = st.deployments.get(id)?;
+    if dep.production {
+        return Some(id.clone());
+    }
+    st.deployments
+        .values()
+        .find(|d| {
+            d.project.eq_ignore_ascii_case(key)
+                && d.production
+                && d.state == fluid_core::DeployState::Ready
+        })
+        .map(|d| d.id.clone())
+        .or_else(|| Some(id.clone()))
+}
+
 /// Insert the immutable per-deployment alias plus the commit + branch URL aliases
 /// for a deployment already present in `st.deployments`.
 fn insert_deploy_aliases(st: &mut GwState, id: &DeploymentId) {
@@ -5166,6 +5198,18 @@ pub fn set_public_apps_domain(domain: &str) {
     if !d.is_empty() {
         let _ = PUBLIC_APPS_DOMAIN.set(d.to_ascii_lowercase());
     }
+}
+
+/// Default-deployment fallback is limited to loopback and local dev hosts.
+/// A public platform or custom hostname that does not resolve must fail closed;
+/// otherwise a rebooting pinned node can answer with an unrelated default app.
+fn default_host_allowed(host: &str) -> bool {
+    let h = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    h == "localhost"
+        || h == "::1"
+        || h == "127.0.0.1"
+        || h.starts_with("127.")
+        || h.ends_with(".localhost")
 }
 
 /// `<sub>.<apps domain>`, or `<sub>.localhost` when no domain is configured.
@@ -5200,6 +5244,12 @@ fn view_of(d: &Deployment) -> DeploymentInfo {
         .filter(|g| !g.branch.is_empty())
         .map(|g| public_host(&branch_alias(&d.project, &g.branch)))
         .unwrap_or_default();
+    let id_alias = public_host(d.id.as_str());
+    let alias = if d.production {
+        public_host(&d.project)
+    } else {
+        id_alias.clone()
+    };
     DeploymentInfo {
         id: d.id.clone(),
         project: d.project.clone(),
@@ -5211,10 +5261,10 @@ fn view_of(d: &Deployment) -> DeploymentInfo {
             .map(|f| f.name.clone())
             .collect(),
         created_at_ms: d.created_at_ms,
-        alias: public_host(&d.project),
+        alias,
         commit_alias,
         branch_alias,
-        id_alias: public_host(d.id.as_str()),
+        id_alias,
         target: if d.production {
             "production".into()
         } else if d.target.is_empty() || d.target.eq_ignore_ascii_case("production") {

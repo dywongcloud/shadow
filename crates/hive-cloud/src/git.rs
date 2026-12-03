@@ -4831,7 +4831,7 @@ async fn run_build(
     } else {
         log(format!(
             "Preview deployment ready. Aliased to {self_alias} (production stays on {})",
-            info.alias
+            cloud.deploy_url(&project)
         ));
     }
     cloud.builds.update(bid, |b| {
