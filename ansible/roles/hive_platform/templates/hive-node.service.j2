@@ -35,6 +35,8 @@ Environment=HIVE_DEPLOY_ZONE={{ hive_deploy_zone }}
 Environment=HIVE_CP_LEADER={{ hive_cp_leader }}
 Environment=HIVE_CP_OWNER_CHAIN={{ hive_cp_owner_chain }}
 Environment=HIVE_CP_VOTERS={{ hive_cp_voters | default('') }}
+Environment=HIVE_CP_MULTI_WRITER={{ hive_cp_multi_writer | default('0') }}
+Environment=HIVE_CONSENSUS_VALIDATORS={{ hive_consensus_validators | default(hive_cp_owner_chain) }}
 Environment=HIVE_GOSSIP_IROH={{ hive_gossip_iroh }}
 Environment=HIVE_GOSSIP_SIGN={{ hive_gossip_sign }}
 Environment=HIVE_GOSSIP_VERIFY={{ hive_gossip_verify }}

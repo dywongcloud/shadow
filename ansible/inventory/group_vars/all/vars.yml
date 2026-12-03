@@ -44,6 +44,10 @@ hive_expected_node_ids: >-
      | join(',') }}
 
 hive_cp_leader: "{{ hive_cp_owner_chain.split(',')[0] }}"
+# Opt-in multi-writer quorum. 0 keeps the strict owner chain; 1 requires a
+# 4+ validator set and HIVE_TRUSTED_NODE_IDS on every node.
+hive_cp_multi_writer: "0"
+hive_consensus_validators: "{{ hive_cp_owner_chain }}"
 
 # Live deploy roster. hosts.ini still NAMES the deleted hosts (bkk, hk, va2,
 # sp, fr) inside glibc/browser/litebox groups with NO definition line, and marks

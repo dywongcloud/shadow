@@ -72,14 +72,14 @@
     },
     {
       "assertion": "cargo test --workspace --locked --verbose",
-      "canonical_sha256": "98d536b02314e4b50ad31b6da654d615c6eddebc6ecb04265e41e28930cd4e89",
+      "canonical_sha256": "521a0b5ac87e32a3ea63873b3a8550427935f9cf1fa7d614fa1ecf2fc6025438",
       "id": "integration.store.registry",
       "layer": "integration",
       "path": "crates/hive-cloud/src/store_sync.rs"
     },
     {
       "assertion": "cargo test --workspace --locked --verbose",
-      "canonical_sha256": "a2ce20605982e7fe7bcf3430fbf0b941a3254a5434310b00c8cfa2033e0e3960",
+      "canonical_sha256": "72742383fb26037a642efe2332ccfa1e65d90a41f116816a8ee6f27ca81180d9",
       "id": "integration.store.merge",
       "layer": "integration",
       "path": "crates/hive-cloud/src/store_sync.rs"

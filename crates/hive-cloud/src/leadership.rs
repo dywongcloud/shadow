@@ -128,6 +128,20 @@ impl Job {
             _ => DEFAULT_TENURE_SECS,
         })
     }
+
+    /// Jobs that may run on every quorum-reachable validator when multi-writer
+    /// mode is enabled. Externally-constrained, destructive and billing writers
+    /// stay on the strict owner chain.
+    pub fn multi_writer_eligible(self) -> bool {
+        matches!(
+            self,
+            Job::RelationalLeaderWrites
+                | Job::BrowserExpiry
+                | Job::ListenerAudit
+                | Job::IncidentReconcile
+                | Job::InferenceEnv
+        )
+    }
 }
 
 /// One evaluation of the gate.
@@ -414,6 +428,9 @@ pub fn check(cloud: &CloudState, job: Job) -> Verdict {
 
 /// THE gate for a leader-only background job — see the module doc.
 pub fn may_act(cloud: &CloudState, job: Job) -> bool {
+    if crate::consensus::enabled() && job.multi_writer_eligible() {
+        return crate::consensus::may_act(cloud, job);
+    }
     check(cloud, job).allowed
 }
 

@@ -890,3 +890,12 @@ To be written when the corresponding stage lands, not before:
 - **Stage 9:** `HIVE_CP_OWNER_CHAIN` / `HIVE_CP_LEADER` /
   `HIVE_DNS_LEADER_NODE` / `HIVE_BILLING_COORDINATOR_NODE` are removed; the
   ansible inventory drops `hive_cp_leader`.
+
+## 9. Operator override 2026-12-03
+
+The current operator request supersedes the design-only "do not add a consensus
+log" conclusion as a PRODUCT decision, not as a technical refutation. The
+accepted tension is a net-larger replication surface in exchange for the
+explicitly requested fault-tolerant multi-writer capability. The opt-in quorum
+path is documented in docs/multi-writer-consensus.md; it is per-row merged,
+signed, quorum-gated, and disabled by default. No roll or push is implied.

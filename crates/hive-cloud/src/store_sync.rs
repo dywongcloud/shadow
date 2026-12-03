@@ -522,6 +522,11 @@ pub static REGISTRY: &[SyncedStore] = &[
             Some(c.totp.merge_synced(rows))
         },
     },
+    SyncedStore {
+        name: "consensus_log",
+        snapshot: |_c| crate::consensus::snapshot_bytes(),
+        adopt: |_c, b| crate::consensus::adopt_snapshot(b),
+    },
 ];
 
 /// The stores [`adopt_on_promotion`] merges from any single peer: their adoption is a per-row merge
@@ -534,6 +539,7 @@ pub static MERGE_STORES: &[&str] = &[
     "teams",
     "production_deployments",
     "totp",
+    "consensus_log",
 ];
 
 /// Rate-limit config wire shape, deliberately config-only: `tracked_ips` and `blocked_total` are
@@ -793,6 +799,9 @@ pub async fn reconcile_on_promotion(cloud: &Arc<CloudState>) -> bool {
 /// adoption, not once at loop start: the peer fetch is a network wait long enough for
 /// the head to reappear and depose a backup owner.
 fn wholesale_adoption_permitted(cloud: &Arc<CloudState>) -> bool {
+    if crate::consensus::enabled() {
+        return false;
+    }
     if cloud.mesh_health().isolated {
         return false;
     }

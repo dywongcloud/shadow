@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-03 - opt-in multi-writer quorum control plane
+
+The operator explicitly overrode the earlier Narwhal/Tusk HOLD verdict and asked
+for a collaborative multi-writer control plane. HIVE_CP_MULTI_WRITER=1 now
+enables a Narwhal-inspired signed proposal DAG with causal parents and a Tusk-
+style 2f+1 quorum certificate over a 3f+1 validator set. Any validator can
+propose an eligible mutation; a commit applies only after quorum, and a quorum
+failure HOLDS fleet-wide. consensus_log is a per-row MERGE_STORES store, so a
+backup owner or stale snapshot can never wholesale-replace it. Security gates
+are unchanged: verified JWT tenancy, HIVE_TRUSTED_NODE_IDS signer binding,
+require_mesh_rpc(Some("mesh")), HMAC-SHA256 claims/vote bindings, BLAKE3 content
+identity, and short-lived re-minted human tokens for local application. Live
+four-process loopback witness: 4/4 convergence, 200 commit, 4/4 reads, and a
+503 HOLD with no orphan write after two validators stop. No push, no roll, no
+DNS write, no persistent /etc edit. No test files.
+
 ## 2026-12-02 - bind the admission email to a signed mesh token
 
 The first fanout fix carried the verified email in the request body. On the

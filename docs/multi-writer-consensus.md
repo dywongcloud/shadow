@@ -1,0 +1,70 @@
+# Opt-in multi-writer quorum control plane
+
+Status: implemented locally, NOT pushed and NOT rolled. Operator word is required for any production roll.
+
+## Why this exists
+
+The operator explicitly overrode docs/narwhal-consensus-verdict.md's earlier
+DO-NOT-ADOPT verdict. That verdict remains a correct description of the old
+trade: a consensus log adds a replication substrate. The new capability is
+multi-writer fault tolerance, so the maintenance surface is accepted knowingly.
+
+## Shape
+
+- HIVE_CP_MULTI_WRITER=1 enables the path. Default 0 leaves the strict owner
+  chain, may_act, leader forwarding and wholesale store-sync adoption unchanged.
+- HIVE_CONSENSUS_VALIDATORS (default HIVE_CP_OWNER_CHAIN) is the validator set.
+  At least 4 validators are required; f=(n-1)/3 and quorum=2f+1.
+- Narwhal-style proposal DAG: each proposal carries BLAKE3 digest, round,
+  control-plane epoch, causal parent certificate digests, verified JWT claims,
+  an HMAC-SHA256 claims binding, method, path and body.
+- Tusk-style commit: short-lived signed mesh votes from distinct validators are
+  collected with BoundedRound; a certificate commits only with quorum distinct
+  votes. Quorum failure HOLDS fleet-wide and never applies locally.
+- consensus_log is a MERGE_STORES store. Absence never erases a row; updated_ms
+  and tombstones make replay idempotent. wholesale_adoption_permitted returns
+  false whenever multi-writer is enabled.
+- Eligible admin mutations are intercepted in admin_ingress and applied through
+  the quorum path. A dedicated /v1/consensus/v1/kv/:key route is the local live
+  witness surface. Other routes remain on the single-writer path in this stage.
+- BillingMeter, DNS/ACME, domain verification, guardian reap, node-death
+  relocation and other externally-constrained or destructive jobs stay on the
+  strict owner chain.
+
+## Security gates preserved
+
+- Tenant comes from the verified JWT claim; ANON_TENANT and UNTAGGED_TENANT are
+  refused before a proposal is built.
+- Gossip arms require require_mesh_rpc(Some("mesh")), a verified iroh signer in
+  HIVE_TRUSTED_NODE_IDS, and a signer whose registry name is a validator.
+- Votes carry a signed short-lived mesh token and an HMAC-SHA256 binding over
+  digest, voter, token and endpoint signer. Replay is bounded by exp and the
+  control-plane epoch.
+- No bearer token is stored in the replicated log. Each node re-mints a
+  90-second human token from MAC-bound claims when it applies a committed admin
+  mutation; 2FA otp_at is preserved through issue_otp_satisfied_with_email.
+- Content identity is BLAKE3; security bindings are HMAC-SHA256. Transport
+  identity stays classical iroh endpoint ids.
+- No test files, no secrets in code, no unchecked request-path panics.
+
+## Live verification
+
+Four local hive-cloud processes on distinct loopback ports and data dirs, with a
+shared HIVE_JWT_SECRET, HIVE_INTERNAL_TOKEN, HIVE_TRUSTED_NODE_IDS and addressed
+HIVE_BOOTSTRAP_PEERS. POST /v1/consensus/v1/kv/probe on any validator must
+gather 3-of-4 votes, commit, and answer the same value on all four nodes. A
+proposal with only two reachable validators must answer 503 HOLD and leave every
+node unchanged.
+
+RESULT PASS exit_code=0 converged=4/4 commit=200 gets=4/4 hold=503
+hold_get=404. The proposer's commit response may say already=true because the
+bulkhead applier can legitimately land before submit returns; the replicated
+value on all four validators is the commit witness.
+
+## Held items
+
+- Fleet roll of HIVE_CP_MULTI_WRITER=1 requires a fresh operator word.
+- Extending eligible mutations beyond project env, team settings and the witness
+  KV route is a subsequent stage; each new route needs its own idempotency proof.
+- Full Tusk asynchronous common-coin ordering is not claimed: this stage uses
+  deterministic causal-parent DAG rounds and quorum certificates.

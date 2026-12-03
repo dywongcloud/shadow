@@ -770,6 +770,28 @@ async fn dispatch_verified(
             )
             .await
         }
+        // Opt-in multi-writer quorum: signed proposal DAG, vote collection and commit
+        // certificates. These exact versioned paths stay ahead of broader deploy arms.
+        p if method == hive_p2p::GOSSIP_POST
+            && matches!(
+                p.split('?').next(),
+                Some("/v1/consensus/v1/propose") | Some("/v1/consensus/v1/commit")
+            ) =>
+        {
+            let operation = p
+                .split('?')
+                .next()
+                .and_then(|path| path.rsplit('/').next())
+                .unwrap_or_default();
+            let token = qparam(p, "tok");
+            crate::consensus::mesh_dispatch(cloud, operation, signer, token.as_deref(), body).await
+        }
+        p if method == hive_p2p::GOSSIP_GET
+            && p.split('?').next() == Some("/v1/consensus/v1/query") =>
+        {
+            let token = qparam(p, "tok");
+            crate::consensus::mesh_dispatch(cloud, "query", signer, token.as_deref(), body).await
+        }
         // Deploy FANOUT over the mesh: a NAT'd coordinator (no HTTP path to FC nodes) dispatches
         // the per-target build here, with the team in `?team=`. The versioned path is deliberately
         // outside `/v1/git/deploy`, so a pre-protocol binary's broad legacy prefix arm cannot

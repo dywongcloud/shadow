@@ -168,3 +168,14 @@ text, and the facts doc says so rather than claiming PDF verification.
 In-tree: `docs/leaderless-migration.md`, `docs/verifiable-database.md`, `docs/smart-contracts.md`,
 `docs/contract-verification.md`, `docs/contract-fraud-resistance.md`, `docs/compliance-controls.md`,
 `AGENTS.md`, and the `file:line` cites above.
+
+## 6. Operator override 2026-12-03
+
+The operator's current request explicitly asks to convert the control plane to
+multi-writer and implement Narwhal/Tusk quorum/consensus. This supersedes the
+HOLD as a product decision; it does NOT refute the analysis above. The
+implementation is opt-in behind HIVE_CP_MULTI_WRITER=1, keeps every security
+gate, uses per-row MERGE_STORES instead of wholesale adoption, and leaves the
+billing replay/DNS/externally-constrained single writers on the strict owner
+chain. No production push, roll, DNS write or persistent /etc edit is performed
+without a fresh operator word.

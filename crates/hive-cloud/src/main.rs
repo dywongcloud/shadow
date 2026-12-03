@@ -29,6 +29,7 @@ mod project_inventory;
 mod cluster;
 mod coi;
 mod compose;
+mod consensus;
 mod databases;
 mod db_console;
 mod db_contract;
@@ -1916,6 +1917,7 @@ async fn async_main() -> anyhow::Result<()> {
         .merge(crate::usage_metering::routes().with_state(cloud.clone()))
         .merge(crate::ai_gateway::routes().with_state(cloud.clone()))
         .merge(crate::firewall::routes().with_state(cloud.clone()))
+        .merge(crate::consensus::routes().with_state(cloud.clone()))
         .layer(axum::middleware::from_fn(admin_cache_headers))
         .layer(axum::middleware::from_fn_with_state(
             cloud.clone(),
@@ -1926,6 +1928,7 @@ async fn async_main() -> anyhow::Result<()> {
             admin_max_body,
         ))
         .layer(tower_http::timeout::TimeoutLayer::new(admin_req_timeout));
+    crate::consensus::install(cloud.clone(), admin_router.clone());
     if auth::enforced() {
         tracing::info!("JWT auth enforced on admin mutations (HIVE_JWT_SECRET set)");
     }
@@ -2447,6 +2450,21 @@ async fn admin_ingress(
     let is_mutation = is_mutation_request(&req);
     if !is_mutation || owner_routed(req.uri().path()) || req.uri().path() == "/v1/token" {
         return serve_local(admin, req).await;
+    }
+    if crate::consensus::enabled()
+        && crate::consensus::eligible_mutation(req.uri().path())
+        && !req.headers().contains_key("x-hive-consensus-applied")
+    {
+        let token = crate::auth::extract_token(req.headers());
+        let claims = token
+            .as_deref()
+            .and_then(|t| crate::auth::principal(&cloud, t));
+        let otp_at = claims
+            .as_ref()
+            .and_then(|c| crate::auth::step_up_claim(c, token.as_deref()));
+        if let Some(c) = claims {
+            return crate::consensus::submit(&cloud, req, c, otp_at).await;
+        }
     }
     if cloud.is_control_plane_leader() {
         return serve_local(admin, req).await;
