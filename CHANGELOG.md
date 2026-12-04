@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-04 - diagnose Minecraft reachability and hold the roll
+
+A hostname-addressed Minecraft status handshake on port 20014 succeeds on
+six of seven published A records, each returning a real status JSON document.
+The seventh, 149.248.9.39, is the Shadow ARM node public ingress and fails at
+TCP connect from two fleet vantages. Vercel desired_apps publishes wildcard
+and apex A/AAAA RRsets at TTL 60 for every PublishNode, so the dead address is
+still offered to clients; the Seer affinity path that answers affinity-first is
+gated by HIVE_DNS_SERVE_APPS, which defaults to false, and withdrawing the
+address needs a DNS write. A read-only pre-roll secret-key audit passes every
+check on the six reachable controllers but cannot reach the Shadow ARM host
+over SSH, so the fleet is not proven clean. Both fixes are held on a fresh
+operator word: no push, no roll, no DNS write, no persistent /etc edit.
+No test files.
+
 ## 2026-12-03 - measure and optimize quorum applier
 
 Measured four-validator quorum p50/p95/p99 at 1/8/32 writers:
