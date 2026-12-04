@@ -548,6 +548,39 @@ async fn edge_pipeline_inner(
             cands.insert(0, owner);
         }
         if cands.is_empty() {
+            // `peer_routes` is a derived, TTL-merged gossip view. A round that missed this host's
+            // entry, or one stale `healthy` reading on every route for it, must not turn a healthy
+            // fleet into NO_HEALTHY_REGION: the registry still proves healthy nodes, so try a
+            // bounded successor list synthesized from registry facts only. Every forwarded request
+            // is re-checked at the peer (`already_proxied`), and a peer that does not serve this
+            // host answers DEPLOYMENT_NOT_FOUND so the candidate loop moves on instead of serving a
+            // stranger's deployment. No caller-controlled value enters these routes.
+            let fallback_cap = std::env::var("HIVE_EDGE_FALLBACK_MAX")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(3);
+            let registry_routes: Vec<crate::state::PeerRoute> = healthy_nodes
+                .iter()
+                .filter(|n| n.id != cloud.node_name)
+                .map(peer_route_from_node)
+                .collect();
+            cands = order_candidates_with_cold(
+                registry_routes,
+                &fs,
+                &region,
+                |node| crate::health::is_cold(&cloud.registry, node),
+            );
+            cands.truncate(fallback_cap);
+            if !cands.is_empty() {
+                tracing::warn!(
+                    host = %host,
+                    successors = cands.len(),
+                    "host routes absent from the TTL-merged gossip view; bounded registry fallback"
+                );
+            }
+        }
+        if cands.is_empty() {
             let mut ev = cloud.event(
                 &region,
                 &method,
