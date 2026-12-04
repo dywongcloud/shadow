@@ -547,6 +547,7 @@ async fn edge_pipeline_inner(
         if let Some(owner) = owner_route {
             cands.insert(0, owner);
         }
+        let mut registry_fallback = false;
         if cands.is_empty() {
             // `peer_routes` is a derived, TTL-merged gossip view. A round that missed this host's
             // entry, or one stale `healthy` reading on every route for it, must not turn a healthy
@@ -554,25 +555,31 @@ async fn edge_pipeline_inner(
             // bounded successor list synthesized from registry facts only. Every forwarded request
             // is re-checked at the peer (`already_proxied`), and a peer that does not serve this
             // host answers DEPLOYMENT_NOT_FOUND so the candidate loop moves on instead of serving a
-            // stranger's deployment. No caller-controlled value enters these routes.
+            // stranger's deployment. No caller-controlled value enters these routes or their order.
             let fallback_cap = std::env::var("HIVE_EDGE_FALLBACK_MAX")
                 .ok()
                 .and_then(|s| s.parse::<usize>().ok())
-                .filter(|&n| n > 0)
+                .map(|n| n.min(8))
                 .unwrap_or(3);
-            let registry_routes: Vec<crate::state::PeerRoute> = healthy_nodes
+            let mut registry_routes: Vec<crate::state::PeerRoute> = healthy_nodes
                 .iter()
-                .filter(|n| n.id != cloud.node_name)
+                .filter(|n| n.id != cloud.node_name && usable_gateway(&n.public_url))
                 .map(peer_route_from_node)
                 .collect();
-            cands = order_candidates_with_cold(
-                registry_routes,
-                &fs,
-                &region,
-                |node| crate::health::is_cold(&cloud.registry, node),
-            );
+            // Region/latency/id ordering from registry facts alone: the request's Host header must
+            // not pick which successors survive the cap through a project's region preference.
+            registry_routes.sort_by_key(|r| {
+                (
+                    u8::from(crate::health::is_cold(&cloud.registry, &r.node_id)),
+                    u8::from(r.region != region),
+                    hive_edge::region::peer_latency_sort_key(r.latency_ms),
+                    r.node_id.clone(),
+                )
+            });
+            cands = registry_routes;
             cands.truncate(fallback_cap);
-            if !cands.is_empty() {
+            registry_fallback = !cands.is_empty();
+            if registry_fallback {
                 tracing::warn!(
                     host = %host,
                     successors = cands.len(),
@@ -601,7 +608,7 @@ async fn edge_pipeline_inner(
                 format!("{path}?{query}")
             };
 
-            if !is_ws_upgrade {
+            if !is_ws_upgrade && !registry_fallback {
                 if let Some(host_code) = host_region_code(&host) {
                     let home_code = crate::admin::region_code(&cands[0].region);
                     let wants_html = header(&headers_vec, "accept")
