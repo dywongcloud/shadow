@@ -4095,6 +4095,8 @@ fn spawn_gossip_loop(
         let mut fanout = crate::bounded_round::BoundedRound::<PeerSync>::new();
         let mut rounds = crate::gossip_round::Rounds::new(now_ms());
         let mut answers: HashMap<String, (u64, PeerSync)> = HashMap::new();
+        // Consecutive EMPTY full `/v1/serve-hosts` snapshots per node, owned by this loop only.
+        let mut empty_route_rounds: HashMap<String, u8> = HashMap::new();
         loop {
             {
                 let mut pi = cloud.peer_iroh.write();
@@ -4255,6 +4257,24 @@ fn spawn_gossip_loop(
                         let mut set = std::collections::HashMap::new();
                         for (h, route) in &pr.routes {
                             set.insert(h.clone(), route.clone());
+                        }
+                        // One stale reading never withdraws a node's routes. A full snapshot with
+                        // an EMPTY `hosts` array can be a live peer mid-restart whose gateway has
+                        // not repopulated yet; replacing the authoritative set on that single
+                        // answer makes every host it serves vanish from the derived view, and the
+                        // recorded generation then suppresses the next full fetch indefinitely.
+                        // Hold the previous set for one round and clear the generation so the next
+                        // round re-fetches in full; two consecutive empty snapshots are a real
+                        // withdrawal. Non-empty snapshots reset the counter.
+                        if set.is_empty() && by_node.get(&n).is_some_and(|old| !old.is_empty()) {
+                            let rounds = empty_route_rounds.entry(n.clone()).or_insert(0);
+                            *rounds = rounds.saturating_add(1);
+                            if *rounds < 2 {
+                                gens.remove(&n);
+                                continue;
+                            }
+                        } else {
+                            empty_route_rounds.remove(&n);
                         }
                         by_node.insert(n.clone(), set);
                     } else if let Some(set) = by_node.get_mut(&n) {
